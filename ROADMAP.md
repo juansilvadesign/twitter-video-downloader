@@ -14,7 +14,7 @@ bulk collection, or second download attempt.
 capacity, and cut lines. The execution-ready checklist lives in
 [`TASKS.md`](TASKS.md).
 
-_Last reviewed: 2026-08-05_
+_Last reviewed: 2026-08-20_
 
 ---
 
@@ -62,7 +62,7 @@ authorized-use, local-only, or size-cap guarantees.
 - Keep browser permissions no broader than the explicit Twitter/X benefit and
   declare an honest browser floor for the APIs actually used.
 
-## Audited baseline
+## Audited baseline (historical pre-C state)
 
 Audited on **2026-08-05** at clean commit `609e2aa`.
 
@@ -96,7 +96,7 @@ if either one is only usually true.
 | --- | --- | ---: | --- | --- |
 | **A — No-UI feasibility proof** | Separate Twitter-style HLS video/audio can be selected by cap and remuxed locally without transcoding | shipped | ✅ | Apple and real-Twitter spike evidence with ffprobe/full decode |
 | **B — Explicit in-browser MVP** | A chosen tweet can download through a per-tweet button or popup into Chrome Downloads | shipped | ✅ | Live Chrome action-bar run recorded at commit history through `609e2aa` |
-| **C — Correct-selection and final-cap baseline** | The intended tweet/link produces a validated playable MP4 that actually fits the configured cap across supported HLS shapes | 10 days | ▶ | Offline fixture suite plus recorded Chrome/X/Discord compatibility matrix passes |
+| **C — Correct-selection and final-cap baseline** | The intended tweet/link produces a validated playable MP4 that actually fits the configured cap across supported HLS shapes | 10 days | ▶ offline green; live pending | Offline fixture suite passes; recorded Chrome/X/Discord compatibility matrix remains |
 | **D — Resilient long-running download UX** | A user sees real progress, can recover/cancel safely, and still downloads when the fragile syndication resolver is unavailable | 5 days | ⬜ | Typed job lifecycle, bounded concurrency, explicit fallback, and browser evidence pass |
 | **E — Reproducible private release** | The extension can be installed, verified, updated, and rolled back without rediscovering browser/dependency assumptions | 3 days | ⬜ | Clean install/package, supported-browser matrix, dependency provenance, and release checklist pass |
 | **Reserve** | Absorb one compatibility surprise without growing the frame | 2 days | protected | Released only at a retrospective with the reason recorded |
@@ -116,6 +116,25 @@ not exceed the configured cap.
 **Riskiest assumption retired:** exact/estimated HLS evidence plus bounded
 post-remux validation can uphold the final-file cap across both observed Twitter
 shards without transcoding or a second user-driven attempt.
+
+### 2026-08-20 implementation checkpoint
+
+Implementation began from clean `main` commit
+`165244898a414267b82f4ffdbcc5e1e9da4693e0`; no unrelated work required
+preservation. The protected offline scope is implemented: canonical core/parity,
+strict input and media boundaries, compatible A/V selection, honest exact or
+conservative sizing, mux reserve, actual Blob cap and automatic downgrade,
+output inspection, explicit DOM ownership, popup/background/offscreen contracts,
+Downloads completion, generated media, and deterministic regression/decode
+commands.
+
+`npm run check` passes locally on Node 22.23.2 and ffmpeg/ffprobe 6.1.1. The
+sanitized numeric record is [`evidence/milestone-c.md`](evidence/milestone-c.md).
+The riskiest assumption is supported offline across synthetic discrete
+`ext_tw_video`-shaped and ranged `amplify_video`-shaped paths, but remains
+unretired in live browser terms. C therefore remains open: authorized fixture
+selection, clean Chrome/Edge action/popup runs, playback, and Discord acceptance
+are protected release work, not documentation polish that can be cut.
 
 ### Protected scope
 
@@ -174,7 +193,7 @@ or the Chrome playback/Discord acceptance check.
 - DOM fixtures and live pages cannot bind a button to a reply, quote, sibling
   tweet, or ambiguous attachment the user did not select; React rerenders do not
   duplicate the button or job.
-- Popup tweet URL and raw `*.twimg.com` HLS paths work at representative cap
+- Popup tweet URL and raw `video.twimg.com` HLS paths work at representative cap
   boundaries; malformed/off-scope URLs and non-finite/out-of-range caps fail before
   network or download work.
 - One authorized `ext_tw_video`-shape download and the supported multi-video-page

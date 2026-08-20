@@ -20,12 +20,17 @@ discovery; it is already proven end-to-end on real Twitter (Node) and in Chrome.
 ## Product in one paragraph
 
 A personal Manifest V3 Chrome/Edge extension that downloads a Twitter/X video at the **best
-resolution that fits a chosen size cap** (default 10 MB, for Discord). It injects a download button
+supported quality conservatively evidenced to fit a final-file cap** (default 10 MiB, for Discord). It injects a download button
 into each video tweet's action bar and offers a paste-link popup. Twitter serves video as **HLS**
 (separate H.264 video + AAC audio fMP4 renditions); the extension resolves the master playlist,
-reads each variant's exact size **before** downloading (HEAD `Content-Length`), picks the highest
-under the cap, fetches the chosen video + audio segments, and **remuxes them into one MP4 with
-mp4box.js** (no transcode, no ffmpeg.wasm). Pure client-side — no server, no native host.
+reads exact source evidence where every range/HEAD validates (otherwise a labeled conservative
+estimate), pairs compatible audio, and **remuxes them into one MP4 with mp4box.js**. The actual
+Blob is checked against the cap and can trigger a bounded lower-rendition retry (no transcode, no
+ffmpeg.wasm). Pure client-side — no server, no native host.
+
+Current release state: the historical `0.1.0` MVP was verified in Chrome; Milestone C's new
+correct-selection/final-cap code is offline-green but must not be called shipped or version-bumped
+until `evidence/milestone-c.md` completes its authorized live Chrome/Edge/X/Discord matrix.
 
 ## Hard constraints (never violate)
 
@@ -38,8 +43,10 @@ mp4box.js** (no transcode, no ffmpeg.wasm). Pure client-side — no server, no n
   pull in ffmpeg.wasm.
 - **Keep the pipeline URL-agnostic.** Parse via relative URL resolution; never hard-code the
   `amplify_video` path shape (videos also come from the `ext_tw_video` shard).
-- **Reuse the validated pipeline.** `extension/lib/` is the spike's proven code, browser-adapted.
-  Don't fork its logic; fix it in one place.
+- **One canonical core.** `extension/lib/` is the source of truth. `spike/src/` parser/selection/fetch
+  entry points are re-exports or Node-only adapters; never reintroduce a policy fork.
+- **Final cap means final Blob.** Source sums and estimates are selection evidence. Never call
+  `chrome.downloads.download()` until actual Blob bytes are within the validated binary-MiB cap.
 
 ## Architecture boundaries
 
@@ -47,17 +54,18 @@ Two halves under this folder. See `CONTEXT.md` for the full map.
 
 ### `extension/` — the MV3 product (working)
 
-- `content.js` — injects the action-bar button via a **capture-phase delegated** `document` click
-  listener (survives X's React re-renders); resolves the tweet's status ID from the `article`
-  permalink; sends the job to the background. DOM selectors here are heuristic and the most likely
-  thing to need updating when X changes its markup.
-- `background.js` — thin service-worker router: ensures the offscreen document, **ping handshake**,
-  forwards the job, awaits a **decoupled `tvd-result`** message, saves via `chrome.downloads`.
+- `content.js` + `lib/content-dom.js` — require a direct timestamp permalink, directly owned video,
+  and structural action bar; reconcile one control across X React recycling; retain the delegated
+  capture-phase click handler. Same-tweet ambiguity refuses before network work.
+- `background.js` + `lib/background-core.js` — validate again, allow one active job, ensure/ping
+  offscreen, correlate a decoupled result, validate final cap/blob origin, and wait for Chrome
+  Downloads complete/interrupted before lifecycle cleanup.
 - `offscreen.html` / `offscreen.js` — the workhorse (full DOM: `window`, `URL.createObjectURL`,
   host-permission fetch). Loads mp4box (classic script) then runs the `lib/` pipeline.
-- `lib/` — `parse-hls`, `select-variant`, `fetch-stream`, `mux-mp4box`, `tweet` (syndication
-  resolver). Browser-adapted copies of `spike/src/`.
-- `popup.*` — paste-link + size-cap setting (`chrome.storage.sync`).
+- `lib/pipeline.js` — canonical dependency-injected orchestration and bounded final-size downgrade.
+- `lib/` — strict input/error/HTTP contracts, bounded HLS parse, compatible A/V selection, strict
+  range/media fetch, mp4box remux/output inspection, and unambiguous syndication resolution.
+- `popup.*` — strict paste-link + binary-MiB cap setting (`chrome.storage.sync`).
 - `vendor/mp4box.all.js` — mp4box.js 0.5.4. `icons/` — generated from `assets/logo/logo.png`.
 
 ### `spike/` — the no-UI pipeline validator (Node)
@@ -78,21 +86,35 @@ pipeline is regression-checked without a browser.
 4. **Event delegation on X**, not per-button listeners (React re-renders orphan them).
 5. **Twitter's benign non-monotonic-DTS warning** (B-frames) is intrinsic and harmless — yt-dlp's
    output has it too. Do not "fix" it with a transcode.
-6. **`$json`/Node↔browser**: `Buffer`→`Uint8Array`, `writeFile`→return bytes. Per-fetch
-   `AbortSignal.timeout` so a stall self-reports instead of hanging.
+6. **A 200 is not a range.** Ranged media requires 206 plus exact `Content-Range`, declared/body
+   length, and fMP4 structure. Never append a full 200 body for every requested range.
+7. **Missing HEAD is not zero.** Any missing/failed/invalid exact part moves the whole candidate to
+   the documented conservative estimate; if that is unavailable, refuse.
+8. **Source fit is not final fit.** mp4box overhead is reserved before fetch, but only Blob size is
+   authoritative. Oversize output gets no URL/download and triggers a bounded lower candidate.
+9. **Blob lifecycle follows Downloads.** Revoke on complete/interrupted/error with a bounded
+   fallback, not a fixed timer that can invalidate a slow active save.
+10. **Node↔browser adapter:** `Buffer`→`Uint8Array`, file write→return bytes, and mp4box globals are
+    injected. Network, clocks/backoff, Blob/object URL, and Chrome APIs remain testable offline.
 
 ## Validate / test
 
 ```bash
-# Pipeline regression (Node) — Apple test stream or a real Twitter master:
-cd spike && npm install && node spike.mjs --seconds=20
-node spike.mjs "https://video.twimg.com/.../<master>.m3u8" --cap=10 --seconds=0
+# Complete deterministic offline lane (syntax + 14 test files + ffprobe/full decode):
+npm ci
+npm run check
+
+# Explicit live probe only; never a CI dependency or committed URL:
+cd spike && npm install
+node spike.mjs "<authorized-twitter-master-url>" --cap=10 --seconds=0
 
 # Get a master URL from a tweet (testing only; the extension reads it from the page):
 .venv/bin/yt-dlp -J --no-warnings "<tweet-url>" | .venv/bin/python -c "import sys,json;d=json.load(sys.stdin);print(sorted({f['manifest_url'] for f in d['formats'] if f.get('manifest_url')})[0])"
 
-# Syntax check any changed JS (ESM files: copy to .mjs first):
-node --check background.js content.js popup.js
+# Fast subsets:
+npm test
+npm run test:syntax
+npm run test:decode
 ```
 
 Browser-facing changes also require a manual unpacked-extension check (`chrome://extensions` →
@@ -102,11 +124,14 @@ evidence from pending in-Chrome verification.
 
 ## Definition of done
 
-- The relevant half still works: `spike` pipeline passes, or the extension downloads end-to-end in
-  Chrome (button → size-cap pick → remux → file in Downloads).
+- `npm run check` passes from a clean install, including the pinned synthetic A/V and video-only
+  output hashes, expected H.264/AAC tracks, and full decodes.
+- Browser-facing C work is not complete until the sanitized Chrome/Edge/X/playback/Discord matrix
+  passes with authorized media.
 - No transcode added; pipeline stays URL-agnostic; client-side only; single-video user-initiated.
 - `extension/README.md` Gotchas + this file updated if a new non-obvious failure mode is found.
-- `BACKLOG.md` status changed only when actually satisfied (in-Chrome verification for runtime items).
+- Final result is the deliberately selected media and its actual saved bytes are within the cap.
+- `BACKLOG.md`, version, and release state change only when runtime acceptance is actually satisfied.
 
 For diagnosis-only requests, explain the cause; do not implement unless asked.
 
@@ -117,5 +142,10 @@ For diagnosis-only requests, explain the cause; do not implement unless asked.
 - Binding click listeners per injected button instead of delegating (gotcha #4).
 - Hard-coding the `amplify_video` URL shape; assuming a single muxed track (audio is separate).
 - Forking `lib/` logic instead of fixing the one shared copy.
+- Treating source HEAD/range bytes as the final-file size; ignoring missing exact evidence.
+- Deduplicating a video URI before preserving its compatible audio group.
+- Accepting HTTP 200 for a byte range, an error body's `Content-Length`, or a redirect off host.
+- Creating a blob URL or starting Chrome Downloads before the final Blob cap/track checks.
+- Selecting `mediaDetails.find(...)` when one tweet has multiple video attachments.
 - Trying to download Twitter's `<video>` `blob:` URL directly (it's MSE — resolve the m3u8 instead).
 - "Fixing" the benign DTS warning with a transcode.

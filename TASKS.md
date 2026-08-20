@@ -4,9 +4,10 @@ The living implementation checklist. Strategy, release boundaries, capacity, and
 cut lines live in [`ROADMAP.md`](ROADMAP.md); durable item rationale remains in
 [`BACKLOG.md`](BACKLOG.md).
 
-_Last reviewed: 2026-08-05_
+_Last reviewed: 2026-08-20_
 
-> Milestones **A–B** are shipped. **C is the only execution-ready milestone.**
+> Milestones **A–B** are shipped. **C is implemented and accepted offline, with
+> authorized live-browser/release evidence still open.**
 > D and E are deliberately coarse and must be re-planned after the preceding
 > retrospective.
 
@@ -31,7 +32,7 @@ just its source renditions—is at or below the configured cap.
 - [x] Record historical proof: one live `amplify_video` Chrome run on 2026-06-24
       saved a playable 1080×1440, 7.59 MB MP4; the Node spike previously passed
       Apple and real-Twitter HLS with ffprobe/full decode.
-- [ ] Record the implementation branch/start commit and preserve unrelated user
+- [x] Record the implementation branch/start commit and preserve unrelated user
       work if the tree is not clean.
 - [ ] Record the C compatibility matrix: exact Chrome/Edge versions and OS,
       unpacked profiles, Node, ffmpeg/ffprobe, mp4box version/hash, entry points,
@@ -39,173 +40,173 @@ just its source renditions—is at or below the configured cap.
 - [ ] Choose maintainer-owned or explicitly authorized live tweet fixtures for
       `amplify_video`, `ext_tw_video`, multiple video tweets on one page, a
       reply/thread, a quote-post case, and any same-tweet multi-attachment case.
-- [ ] Create a sanitized C evidence record containing fixture ids, commands,
+- [x] Create a sanitized C evidence record containing fixture ids, commands,
       versions, expected outcome, final size/hash/track summary, and manual result.
       Do not store full tweet/HLS URLs, private titles, media bodies, or cookies.
-- [ ] Keep the 2026-09-09 deadline and 20-day capacity fixed; invoke C's protected
+- [x] Keep the 2026-09-09 deadline and 20-day capacity fixed; invoke C's protected
       cut line instead of extending the frame.
 
 ### 1. Define the selection, cap, and support contract
 
-- [ ] Define accepted input forms: supported `https://x.com/.../status/<id>` and
+- [x] Define accepted input forms: supported `https://x.com/.../status/<id>` and
       `https://twitter.com/.../status/<id>` URLs plus explicit raw HTTPS Twitter
       HLS masters. Reject arbitrary text/hosts/schemes/userinfo/fragments before
       fetching.
-- [ ] Define what one action selects on a focused post, timeline item, reply,
+- [x] Define what one action selects on a focused post, timeline item, reply,
       quote post, page with several video tweets, and tweet containing multiple
       video/GIF attachments.
-- [ ] If a same-tweet attachment cannot be identified from the clicked control,
+- [x] If a same-tweet attachment cannot be identified from the clicked control,
       refuse with a precise limitation or add an explicit attachment choice.
       Never let `mediaDetails.find(...)` silently choose attachment one.
-- [ ] Define the quality order: resolution, video bitrate/frame rate, compatible
+- [x] Define the quality order: resolution, video bitrate/frame rate, compatible
       audio group/default/language/channel/bitrate, and tie-breaking. State whether
       lower audio may preserve a higher video resolution under a tight cap.
-- [ ] Choose one cap unit and label it honestly (`MB` decimal or `MiB` binary).
+- [x] Choose one cap unit and label it honestly (`MB` decimal or `MiB` binary).
       Define inclusive comparison, rounding/display, minimum, maximum, default,
       and behavior when no source rendition can fit without transcoding.
-- [ ] Define the cap at the **final MP4 byte length**. Source-byte totals are
+- [x] Define the cap at the **final MP4 byte length**. Source-byte totals are
       selection evidence, not completion evidence.
-- [ ] Define exact-size, conservative-estimate, and unknown-size states. Specify
+- [x] Define exact-size, conservative-estimate, and unknown-size states. Specify
       when fallback is allowed, its safety margin, and when the job must stop.
-- [ ] Define supported HLS/container boundaries: VOD, fMP4/CMAF, H.264 video,
+- [x] Define supported HLS/container boundaries: VOD, fMP4/CMAF, H.264 video,
       optional AAC audio, no encryption/DRM, no live/event playlist, no unsupported
       codec guess, and bounded manifest/segment counts.
-- [ ] Define stable outcomes for invalid input/cap, wrong/ambiguous media,
+- [x] Define stable outcomes for invalid input/cap, wrong/ambiguous media,
       syndication failure, unsupported playlist/codec/encryption, incomplete size,
       nothing fits, range mismatch, fetch timeout/retry exhaustion, remux failure,
       final oversize, browser-download failure, and cancellation.
-- [ ] Define a safe filename contract with a non-empty fallback, bounded length,
+- [x] Define a safe filename contract with a non-empty fallback, bounded length,
       invalid/reserved-character cleanup, and no URL/query/account text.
-- [ ] Define C's concurrency boundary. Prefer one active job and an explicit busy
+- [x] Define C's concurrency boundary. Prefer one active job and an explicit busy
       response until D supplies a real queue/lifecycle model.
 
 ### 2. Create one canonical tested pipeline
 
-- [ ] Choose one source-of-truth strategy for `parse-hls`, `select-variant`,
+- [x] Choose one source-of-truth strategy for `parse-hls`, `select-variant`,
       `fetch-stream`, and remux contracts: shared ESM modules with thin Node/browser
       adapters, or deterministic generation plus a checked parity diff.
-- [ ] Eliminate undocumented drift between `spike/src/` and `extension/lib/`.
+- [x] Eliminate undocumented drift between `spike/src/` and `extension/lib/`.
       Browser-only timeout/Uint8Array behavior belongs in adapters, not a forked
       selection policy.
-- [ ] Add a root package/test command using the smallest suitable offline runner;
+- [x] Add a root package/test command using the smallest suitable offline runner;
       make `npm test` (or the documented equivalent) executable from a clean
       checkout.
-- [ ] Add sanitized text fixtures for master playlists with quoted codecs,
+- [x] Add sanitized text fixtures for master playlists with quoted codecs,
       relative/absolute URLs, duplicate variants across audio groups, multiple AAC
       groups, absent audio, unsupported codecs, and malformed/oversized input.
-- [ ] Add media-playlist fixtures for explicit/implicit byte ranges, discrete
+- [x] Add media-playlist fixtures for explicit/implicit byte ranges, discrete
       segments, repeated URLs, separate init files, missing init, zero/invalid
       durations, mixed range modes, encryption tags, live/no-endlist, and empty
       media.
-- [ ] Add deterministic HTTP doubles for GET/HEAD/Range success, missing or invalid
+- [x] Add deterministic HTTP doubles for GET/HEAD/Range success, missing or invalid
       `Content-Length`, 200/206/404/416/429/5xx, wrong `Content-Range`, timeout,
       retry, redirect, and content-type/body mismatch.
-- [ ] Add tiny maintainer-owned or generated H.264/AAC fMP4 fixtures with recorded
+- [x] Add tiny maintainer-owned or generated H.264/AAC fMP4 fixtures with recorded
       generation command, license/provenance, byte hashes, expected tracks,
       duration, and known remux output. Keep real Twitter bytes out of git.
-- [ ] Make network, clocks, retries/backoff, blob creation, and browser APIs
+- [x] Make network, clocks, retries/backoff, blob creation, and browser APIs
       injectable so tests run without internet, real delays, Chrome, or downloads.
-- [ ] Add a parity test that feeds identical fixtures to the spike and extension
+- [x] Add a parity test that feeds identical fixtures to the spike and extension
       adapters and compares normalized parse, sizing, selection, and output
       metadata.
-- [ ] Keep one explicit live spike command for release evidence, but never make
+- [x] Keep one explicit live spike command for release evidence, but never make
       external Apple/Twitter availability a CI requirement.
 
 ### 3. Make size selection and the final cap truthful
 
-- [ ] Validate cap input as finite, positive, within the chosen maximum, and in the
+- [x] Validate cap input as finite, positive, within the chosen maximum, and in the
       documented unit at popup, background, and core boundaries. Do not trust HTML
       `min`/`max` or `chrome.storage.sync` values alone.
-- [ ] Validate every HEAD response status, final URL, numeric non-negative length,
+- [x] Validate every HEAD response status, final URL, numeric non-negative length,
       and expected host before counting it.
-- [ ] Never ignore `renditionSize().missing`. If any downloaded part lacks exact
+- [x] Never ignore `renditionSize().missing`. If any downloaded part lacks exact
       evidence, use the documented conservative fallback for the whole candidate
       or mark it unknown.
-- [ ] Make sizing match transfer semantics: repeated playlist entries count each
+- [x] Make sizing match transfer semantics: repeated playlist entries count each
       fetch unless fetching deduplicates/cache-reuses them by contract.
-- [ ] For byte-range media, require valid finite lengths/offsets for every ranged
+- [x] For byte-range media, require valid finite lengths/offsets for every ranged
       part and correctly carry implicit offsets per resource. A mixed/partial range
       playlist cannot be undercounted.
-- [ ] Compute duration and bitrate estimates from validated finite values, include
+- [x] Compute duration and bitrate estimates from validated finite values, include
       audio and container allowance, and expose the estimate margin/method in
       diagnostics without presenting it as exact.
-- [ ] Evaluate each candidate with its compatible audio policy rather than adding
+- [x] Evaluate each candidate with its compatible audio policy rather than adding
       one globally selected audio size to every video variant by accident.
-- [ ] Sort and tie-break deterministically; test equal resolution/different bitrate,
+- [x] Sort and tie-break deterministically; test equal resolution/different bitrate,
       multiple audio groups, missing average bandwidth, and duplicate media URIs.
-- [ ] Account conservatively for known mp4box container/fragment overhead before
+- [x] Account conservatively for known mp4box container/fragment overhead before
       downloading the candidate. Keep the reserved margin evidence-based and
       versioned.
-- [ ] After remux, compare the actual `Blob.size` with the cap before calling
+- [x] After remux, compare the actual `Blob.size` with the cap before calling
       `chrome.downloads.download`.
-- [ ] If the blob exceeds the cap, reuse already-fetched compatible audio where
+- [x] If the blob exceeds the cap, reuse already-fetched compatible audio where
       safe, select the next lower existing rendition, remux, and re-check. Bound
       attempts and never transcode.
-- [ ] If no final output fits, return a truthful “no source rendition fits” result
+- [x] If no final output fits, return a truthful “no source rendition fits” result
       without saving an oversized file or suggesting the operation succeeded.
-- [ ] Report selected resolution/audio, exact-versus-estimated method, source byte
+- [x] Report selected resolution/audio, exact-versus-estimated method, source byte
       evidence, final bytes, cap bytes, and any downgrade in privacy-safe debug
       metadata and the user-visible success summary.
-- [ ] Test exact boundary, one byte under/over, missing HEAD, failed HEAD with an
+- [x] Test exact boundary, one byte under/over, missing HEAD, failed HEAD with an
       error-body length, estimate margin, mux overhead downgrade, no fitting
       rendition, and invalid/non-finite caps.
 
 ### 4. Validate manifests, ranges, segments, and remux output
 
-- [ ] Require a valid HLS master/media shape and bounded text size, line count,
+- [x] Require a valid HLS master/media shape and bounded text size, line count,
       variant count, segment count, duration, and total planned bytes before
       allocating large buffers.
-- [ ] Detect `EXT-X-KEY`/encrypted media, live/event playlists, unsupported
+- [x] Detect `EXT-X-KEY`/encrypted media, live/event playlists, unsupported
       containers/codecs, missing init maps, empty segments, and malformed numeric
       attributes with stable unsupported/invalid errors.
-- [ ] Resolve every playlist/segment URL relative to its parent, then validate
+- [x] Resolve every playlist/segment URL relative to its parent, then validate
       HTTPS and the measured Twitter media-host boundary at each hop.
-- [ ] For a ranged request, require HTTP 206 plus a matching `Content-Range` start,
+- [x] For a ranged request, require HTTP 206 plus a matching `Content-Range` start,
       end, and byte count. A generic 200 full-body response cannot be appended for
       each requested range.
-- [ ] For a whole-file part, require a successful media response, bounded bytes,
+- [x] For a whole-file part, require a successful media response, bounded bytes,
       and a content type/body compatible with fMP4 rather than HTML/JSON error text.
-- [ ] Keep retries bounded by attempt and elapsed time, honor retryable statuses
+- [x] Keep retries bounded by attempt and elapsed time, honor retryable statuses
       deliberately, and do not retry deterministic range/format errors.
-- [ ] Validate that concatenated renditions begin with the expected initialization
+- [x] Validate that concatenated renditions begin with the expected initialization
       structure and contain media samples before invoking mp4box.
-- [ ] Make mp4box parsing settle on explicit ready/sample/error completion rather
+- [x] Make mp4box parsing settle on explicit ready/sample/error completion rather
       than relying on one `queueMicrotask` timing assumption without regression
       evidence.
-- [ ] Validate remux output for non-empty bytes, parsable MP4 structure, expected
+- [x] Validate remux output for non-empty bytes, parsable MP4 structure, expected
       H.264 video/AAC audio presence where applicable, selected dimensions,
       plausible duration, and final size.
-- [ ] Run ffprobe plus a full ffmpeg decode on committed synthetic outputs in the
+- [x] Run ffprobe plus a full ffmpeg decode on committed synthetic outputs in the
       release lane; preserve the known Twitter DTS warning classification without
       using it to waive unrelated errors.
-- [ ] Track the `chrome.downloads` item far enough to distinguish accepted/start,
+- [x] Track the `chrome.downloads` item far enough to distinguish accepted/start,
       complete, interrupted, and filename-conflict outcomes before revoking the
       blob URL or reporting durable success.
-- [ ] Replace the fixed two-minute blob revocation with lifecycle-based cleanup plus
+- [x] Replace the fixed two-minute blob revocation with lifecycle-based cleanup plus
       a bounded fallback; revoke on success, interruption, and error.
 
 ### 5. Prove explicit tweet/media ownership
 
-- [ ] Extract content-script DOM discovery and status/media association into
+- [x] Extract content-script DOM discovery and status/media association into
       testable functions instead of coupling every decision to live `document`.
-- [ ] Build local DOM fixtures for focused posts, timeline cards, replies, threads,
+- [x] Build local DOM fixtures for focused posts, timeline cards, replies, threads,
       quote posts, several video tweets, promoted/non-video cards, sensitive-media
       interstitials, React subtree replacement, and nested action-like groups.
-- [ ] Identify the actual tweet action bar structurally; do not append to every
+- [x] Identify the actual tweet action bar structurally; do not append to every
       `article [role="group"]` merely because it contains two buttons/links.
-- [ ] Resolve the owning post's permalink without accepting a nested quote/reply/
+- [x] Resolve the owning post's permalink without accepting a nested quote/reply/
       unrelated first `/status/` anchor.
-- [ ] Inject at most one accessible button per supported post/action bar and remove
+- [x] Inject at most one accessible button per supported post/action bar and remove
       or repair stale bindings when X recycles DOM for another status id.
-- [ ] Preserve delegated capture-phase handling and prove a React rerender cannot
+- [x] Preserve delegated capture-phase handling and prove a React rerender cannot
       orphan the handler, duplicate the control, or retain the prior tweet id.
-- [ ] Define and test behavior when a tweet has multiple downloadable attachments.
-      Bind the clicked control to one attachment or refuse ambiguity before network
-      work; do not silently use the first `video_info` record.
-- [ ] Prevent a second click for the same tweet/cap while its job is active even if
+- [x] Define and test behavior when a tweet has multiple downloadable attachments.
+      Bind the clicked control to one attachment or refuse ambiguity before HLS/
+      media fetching; do not silently use the first `video_info` record.
+- [x] Prevent a second click for the same tweet/cap while its job is active even if
       X replaces the original button. C may return “already running”; D owns richer
       queue/reconnect UX.
-- [ ] Keep video detection conservative and prove image-only, link-preview,
+- [x] Keep video detection conservative and prove image-only, link-preview,
       promoted, and unrelated nested players do not receive a functional download
       action.
 - [ ] Verify focus, keyboard activation, accessible name, loading/disabled state,
@@ -217,42 +218,42 @@ just its source renditions—is at or below the configured cap.
 
 ### 6. Harden the popup and visible result contract
 
-- [ ] Parse tweet URLs and raw HLS URLs through the same strict core contract used
+- [x] Parse tweet URLs and raw HLS URLs through the same strict core contract used
       by the button path. Do not classify a URL solely because it contains
       `.m3u8` before a query string.
-- [ ] Restrict raw HLS input to measured Twitter media hosts and HTTPS; reject
+- [x] Restrict raw HLS input to measured Twitter media hosts and HTTPS; reject
       arbitrary origins, credentials, local/file/data/blob schemes, and malformed
       status links before messaging the background.
-- [ ] Validate/persist the cap only after core validation. Repair or ignore stale,
+- [x] Validate/persist the cap only after core validation. Repair or ignore stale,
       non-finite, negative, zero, or oversized `chrome.storage.sync` values.
-- [ ] Keep the popup open-state accessible: associated labels, Enter submission,
+- [x] Keep the popup open-state accessible: associated labels, Enter submission,
       logical focus, status live region, disabled/busy state, and visible exact
       error without leaking a full source URL.
 - [ ] Report sizing, downloading video/audio, remuxing, browser-save, final
       resolution, and final size as stable user-facing stages; C may use coarse
       stage changes while D adds continuous progress.
-- [ ] Sanitize the title-derived filename to the defined length/character contract
+- [x] Sanitize the title-derived filename to the defined length/character contract
       and test empty, Unicode, emoji-only, separators, reserved names, long text,
       repeated suffix, and collision behavior.
-- [ ] Prove popup close does not cancel a job accidentally or cause a duplicate
+- [x] Prove popup close does not cancel a job accidentally or cause a duplicate
       save. If C cannot recover/reopen state yet, document that D owns it and keep
       the background outcome truthful.
-- [ ] Test tweet URL, raw HLS, representative caps, nothing-fits, malformed input,
+- [x] Test tweet URL, raw HLS, representative caps, nothing-fits, malformed input,
       unsupported host, stored-cap corruption, browser-download error, and popup
       closure with Chrome API doubles.
 
 ### 7. Build the offline and live release matrix
 
-- [ ] Add unit tests for HLS attribute/range parsing, URL resolution/validation,
+- [x] Add unit tests for HLS attribute/range parsing, URL resolution/validation,
       audio pairing, cap units, exact/estimated sizing, sorting/ties, filename
       planning, and stable errors.
-- [ ] Add integration tests from fixture master through selected final remux bytes,
+- [x] Add integration tests from fixture master through selected final remux bytes,
       including separate audio, video-only, byte-range, discrete segments, mux
       overhead downgrade, no fit, and every HTTP fault boundary.
-- [ ] Add mocked extension tests for offscreen create/ping, explicit message fields,
+- [x] Add mocked extension tests for offscreen create/ping, explicit message fields,
       result correlation, timeout/error cleanup, one-active-job rejection,
       `chrome.downloads` completion/interruption, popup, and content-script DOM.
-- [ ] Add manifest tests for valid JSON, required files/icons, declared permissions,
+- [x] Add manifest tests for valid JSON, required files/icons, declared permissions,
       allowed hosts, version, and the eventual minimum browser version.
 - [ ] Keep all automated tests offline and deterministic; add syntax checks and the
       fixture suite to CI only after the local command is stable.
@@ -273,20 +274,20 @@ just its source renditions—is at or below the configured cap.
 
 - [ ] Update `BACKLOG.md` verification items only after their in-Chrome and Discord
       acceptance evidence is complete.
-- [ ] Update `CONTEXT.md` so “exact size” describes failed/missing HEAD and final
+- [x] Update `CONTEXT.md` so “exact size” describes failed/missing HEAD and final
       mux-overhead behavior honestly.
-- [ ] Update `CLAUDE.md` with the canonical-core workflow, fixture/test commands,
+- [x] Update `CLAUDE.md` with the canonical-core workflow, fixture/test commands,
       cap/selection contract, and any new proven gotchas.
-- [ ] Create `spike/README.md` or remove/correct every reference to that currently
+- [x] Create `spike/README.md` or remove/correct every reference to that currently
       missing file; document which spike actions are offline versus live.
-- [ ] Update `extension/README.md` with supported inputs/HLS/codecs, cap unit and
+- [x] Update `extension/README.md` with supported inputs/HLS/codecs, cap unit and
       final-file guarantee, multi-attachment behavior, browser floor, permissions,
       known limitations, tests, and manual verification.
-- [ ] Update the root README with clean install/load/update/rollback, test, privacy,
+- [x] Update the root README with clean install/load/update/rollback, test, privacy,
       authorized-use, and compatibility instructions.
-- [ ] Record mp4box's vendored filename/version/hash/provenance and ensure the
+- [x] Record mp4box's vendored filename/version/hash/provenance and ensure the
       corresponding license notice is present; defer broader update work to E.
-- [ ] Add `CHANGELOG.md` and record cap semantics, error/selection behavior,
+- [x] Add `CHANGELOG.md` and record cap semantics, error/selection behavior,
       compatibility, and any manifest permission/version changes.
 - [ ] Bump the manifest/package version only after offline and live evidence pass.
 - [ ] Record the release commit/version and evidence in [`ROADMAP.md`](ROADMAP.md),
@@ -306,7 +307,7 @@ behavior.
       initiating tweet button and popup without exposing full media URLs.
 - [ ] Keep one bounded active job initially; define duplicate, busy, queue, cancel,
       retry, and cleanup semantics before permitting more concurrency.
-- [ ] Replace the unconditional 90-second result timeout with stage-aware deadlines,
+- [ ] Replace the unconditional five-minute result/save timeouts with stage-aware deadlines,
       liveness, cancellation, and a terminal timeout that stops offscreen work.
 - [ ] Preserve enough ephemeral job state to survive popup close, X DOM replacement,
       and ordinary MV3 worker suspension/reconnect without persisting media URLs or

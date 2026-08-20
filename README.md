@@ -1,119 +1,148 @@
 # Twitter Video Downloader
 
-A personal browser extension (Manifest V3) to download Twitter/X videos at the best resolution
-that fits a chosen size cap (e.g. ≤ 10 MB for Discord) — without the ssstwitter.com round-trip.
+A private Manifest V3 Chrome/Edge extension that downloads **one explicitly
+selected Twitter/X video** as the best supported HLS rendition conservatively
+known to fit a final-file cap. Processing stays in the browser: no server,
+native host, analytics, history, bulk collection, or transcoding.
 
-Idea + full spec: [`knowledge/ideas/twitter-video-downloader.md`](../../ideas/twitter-video-downloader.md).
+Status: version `0.1.0` has a historically verified Chrome MVP. Milestone C's
+correct-selection and final-cap implementation now passes its complete offline
+fixture suite, but the new release is **not yet declared shipped**: authorized
+live Chrome/Edge/X playback and Discord evidence remains open in
+[`evidence/milestone-c.md`](evidence/milestone-c.md).
 
-Status: **working — verified in Chrome (2026-06-24).** End-to-end download confirmed on a live tweet.
+Idea/spec history: [`knowledge/ideas/twitter-video-downloader.md`](../../ideas/twitter-video-downloader.md).
 
-- [`extension/`](extension/) — the Manifest V3 extension (working). See its README for architecture,
-  the verified checklist, and the "Gotchas" learned during in-Chrome debugging.
-- [`spike/`](spike/) — the no-UI pipeline spike that de-risked everything below (validated on a live tweet).
+## What Milestone C guarantees in code
 
-**For AI sessions:** [`CLAUDE.md`](CLAUDE.md) (operating contract) · [`CONTEXT.md`](CONTEXT.md)
-(architecture + findings) · [`BACKLOG.md`](BACKLOG.md) (planned work).
+- The popup accepts only HTTPS `x.com`/`twitter.com` status URLs or raw HTTPS
+  `video.twimg.com` `.m3u8` masters. Schemes, credentials, fragments, custom
+  ports, unrelated hosts, and malformed links fail before network work.
+- A post button binds one direct article timestamp permalink to one directly
+  owned video and one real action bar. Nested quote/reply/sibling players cannot
+  donate their id or media.
+- Visible same-tweet multi-player ambiguity refuses at the button. If additional
+  attachments are only exposed by tweet metadata, the resolver refuses before
+  any HLS/media fetch. A pasted `/status/<id>/video/<n>` URL can select one
+  attachment explicitly.
+- The cap is **MiB** (1 MiB = 1,048,576 bytes), inclusive, 1–500 MiB, default
+  10 MiB. Fractional input is converted down to a whole-byte boundary; summaries
+  display two decimals, while the actual post-remux `Blob.size` comparison uses
+  exact integer bytes.
+- Missing/failed HEAD evidence never becomes zero. The whole candidate uses a
+  labeled conservative bitrate estimate or refuses if it cannot establish one.
+- Selection keeps each H.264 video paired with compatible separate AAC audio,
+  reserves measured mp4box overhead, then checks the real MP4. If it is still
+  oversized, the pipeline tries a bounded next-lower existing rendition and
+  never transcodes or saves an over-cap file.
+- Ranged media requires exact HTTP 206 and matching `Content-Range`; whole media,
+  manifest, host, content type, byte length, fMP4 boxes, tracks, dimensions, and
+  duration are validated before browser save.
+- Chrome Downloads must report `complete`; interruption/rejection is an error.
+  Blob URLs are revoked on terminal state with a bounded fallback.
+- One job runs at a time. A concurrent click receives `BUSY`; richer queue,
+  cancellation, recovery, and continuous progress remain Milestone D.
 
----
+Supported media is finite VOD fMP4/CMAF with H.264 video and optional separate
+AAC audio. Live/event playlists, encryption/DRM, discontinuities, changing init
+maps, unsupported codecs, muxed A/V variants, and malformed or unbounded
+playlists fail closed.
 
-## `spike/` — no-UI pipeline spike (done 2026-06-23)
+## Install and verify from a clean checkout
 
-A standalone Node script that proves the whole download pipeline end-to-end, minus the extension
-shell. It was built to de-risk the one unconfirmed step before committing to a UI: **can the
-separate audio + video fMP4 renditions be remuxed into one playable MP4 client-side, without the
-~25 MB ffmpeg.wasm?**
-
-### What it does
-
-```
-fetch master m3u8 → parse (video variants + audio renditions)
-  → read each variant's exact size BEFORE downloading (byte-range lengths, or HEAD Content-Length)
-  → pick the highest variant whose (video + audio) fits the cap
-  → download the chosen video + audio renditions, concatenate each to a contiguous fMP4 stream
-  → remux into one MP4 (two backends) → verify with ffprobe + a full decode pass
-```
-
-It is **URL-agnostic**. It defaults to Apple's "advanced fMP4" HLS example, which is structurally
-identical to Twitter/X (separate `EXT-X-MEDIA` audio group + H.264 video variants in CMAF fMP4),
-so the result transfers directly. Point it at a real Twitter master playlist with no code change.
-
-### Run it
+Requirements for the full offline release check: Node 22, npm, ffmpeg, and
+ffprobe.
 
 ```bash
-cd spike
-npm install
-node spike.mjs                          # Apple test stream, 10 MB cap, first 30 s
-node spike.mjs --seconds=20 --cap=8
-node spike.mjs "https://video.twimg.com/.../<master>.m3u8" --cap=10 --seconds=0
+npm ci
+npm run check
 ```
 
-`--seconds=N` trims a long VOD to its first N seconds (0 = whole video). The Apple sample is
-10 minutes long, so the slice keeps the demo fast while exercising the identical pipeline.
+`npm test` runs 14 deterministic offline test files covering the canonical
+parser, sizing/selection, HTTP/ranges, real synthetic remux, final-cap fallback,
+tweet resolution, DOM ownership/rerenders, popup, background/offscreen message
+contracts, Chrome Downloads lifecycle, manifest, privacy, and Node/browser
+parity. `npm run test:decode` also checks pinned A/V and video-only output hashes
+with ffprobe and full ffmpeg decodes.
 
-To get a master URL from a tweet (for testing — the extension reads it from the page instead),
-a `yt-dlp` venv is bundled:
+Load the unpacked extension:
 
-```bash
-cd ..   # project root
-python3 -m venv .venv && .venv/bin/pip install yt-dlp     # one-time
-.venv/bin/yt-dlp -J --no-warnings "https://x.com/<user>/status/<id>" \
-  | .venv/bin/python -c "import sys,json; d=json.load(sys.stdin); \
-print(sorted({f['manifest_url'] for f in d['formats'] if f.get('manifest_url')})[0])"
+1. Open `chrome://extensions` or `edge://extensions`.
+2. Enable Developer mode.
+3. Choose **Load unpacked** and select this repository's `extension/` directory.
+4. Reload an X/Twitter tab after each extension update.
+5. Click the per-post arrow, or use the toolbar popup with a supported tweet/raw
+   HLS URL and final cap.
+
+Chrome/Edge 109 is the provisional API floor because `chrome.offscreen` begins
+at Chrome 109. Current local executables are Chrome `151.0.7922.138` and Edge
+`151.0.4129.93`, but C's clean-profile live matrix is still pending; see the
+evidence record rather than treating installed versions as passed versions.
+
+To update an unpacked checkout, pull the reviewed change, run `npm ci` and
+`npm run check`, then click **Reload** on the extension card and reload X. To
+roll back, check out the last known-good commit, repeat those steps, and do not
+reuse evidence from a different commit/version.
+
+## Architecture
+
+```text
+content.js ──(explicit status id)──┐
+                                  ├──> background.js (validate, one-job gate,
+popup.js ──(status/raw HLS + cap)──┘       offscreen route, Downloads lifecycle)
+                                                │
+                                                ▼
+                                      offscreen.js + mp4box
+                                                │
+                   tweet resolver -> master/media parse -> candidate sizing
+                     -> strict A/V fetch -> remux/inspect -> Blob cap check
+                     -> optional lower-rendition retry -> local blob URL
 ```
 
-### Result (verified)
+`extension/lib/` is the canonical ESM core. The corresponding `spike/src/`
+files are thin re-exports or Node-only adapters, and parity tests prevent drift.
+See [`extension/README.md`](extension/README.md) for browser wiring and
+[`spike/README.md`](spike/README.md) for offline versus opt-in live probes.
 
-| Check | Outcome |
-|---|---|
-| Parse master + media playlists (byte-range **and** discrete-segment) | ✅ |
-| Exact size known **before** download (byte-range sum / HEAD `Content-Length`) | ✅ |
-| Size-capped pick (highest variant under cap; graceful fail below smallest) | ✅ correct at caps 10 / 4 / 1 MB |
-| Fetch separate A/V renditions + concatenate to fMP4 | ✅ |
-| Remux **ffmpeg `-c copy`** (ground truth — no transcode) | ✅ fully decodable |
-| Remux **mp4box.js** (browser-viable JS, no ffmpeg.wasm) | ✅ fully decodable, h264 + aac |
+Why an offscreen document: mp4box needs a window context and the final local
+download needs `URL.createObjectURL()`. The MV3 service worker stays a thin
+router and owns `chrome.downloads`; the offscreen document owns ephemeral media
+bytes and blob URLs.
 
-**Conclusion:** the size-capped, no-transcode, separate-A/V remux is feasible purely client-side
-with **mp4box.js** (~1 MB) — ffmpeg.wasm is not needed for the happy path. The size cap can be
-honored exactly before fetching a single media byte.
+## Privacy and authorized use
 
-### Validated against real Twitter/X (2026-06-23)
+Use this only for a single video you are authorized to save and can already
+access. The extension does not bypass login, paywalls, age gates, DRM, or
+permissions. It does not monitor the timeline, sniff credentials, retain media
+URLs/history, upload content, or perform batch/background downloads.
 
-Re-ran against a live tweet's master playlist (`video.twimg.com/amplify_video/.../Z8PWutMcnuTITxJ4.m3u8`).
-Everything held on real data, and it surfaced things Apple's byte-range proxy could not:
+Runtime logs and committed evidence contain only stages, error codes, numeric
+size/track data, and sanitized fixture ids. Do not put live tweet/HLS/segment
+URLs, tweet text, account cookies, private filenames, screenshots containing
+those values, or third-party media in issues, tests, CI, or evidence.
 
-- The 5-rung Twitter ladder (2160×2880 → 320×426) + `audio-32000/64000/128000` groups parsed correctly.
-- **Exact sizing via HEAD `Content-Length`** (the separate-`.m4s` path) confirmed — 6.64 MB measured
-  vs 7.00 MB bitrate estimate; the cap correctly chose 1080×1440, skipping the 20 MB 4K.
-- Both `ffmpeg -c copy` and **mp4box.js** produced playable h264 + aac MP4s.
-- **Benign DTS warning.** Twitter's B-frame fMP4 makes ffmpeg emit `non monotonically increasing dts`
-  on `-c copy`. It's intrinsic to the source (PTS stays monotonic → playback is correct), and
-  **yt-dlp's own output emits the identical warning and exits 0**. The decode check now classifies it
-  as benign. A true fix would need a transcode (out of v1 scope) — yt-dlp doesn't bother either.
-- **Pair the right audio.** `EXT-X-MEDIA` carries no `CHANNELS`; pick the audio group the best AAC
-  video variant references (→ `audio-128000` stereo), not the first listed (mono 32 k).
-- **Retries needed.** A segment fetch timed out once → added retry-with-timeout; the extension's
-  service-worker fetch needs the same.
+## Historical proof and current caveats
 
-### Honest caveats (still to verify in the real extension build)
+The original MVP downloaded one authorized live `amplify_video` tweet in Chrome
+on 2026-06-24 (1080×1440, 7.59 MB as originally recorded) and the Node spike passed Apple
+and real Twitter HLS with ffprobe/full decode. That proof predates Milestone C
+and does not substitute for its new live matrix.
 
-- The spike runs in **Node, so CORS does not apply**. The one genuine unknown left is reading segment
-  bytes/headers cross-origin from an **MV3 service worker** — earlier browser probes said `video.twimg.com`
-  serves permissive CORS, but confirm in the real build (and on non-`amplify_video` shards).
-- The mp4box.js output is a **fragmented MP4 with one moof per sample** (≈ +5 % size). Playable and
-  decodable as-is; a production build may want to flatten it or batch fragments.
+Twitter B-frame sources can retain the known benign non-monotonic-DTS warning
+during container-copy diagnostics; PTS/playback remained valid and yt-dlp showed
+the same warning. This classification never waives other decode, track, range,
+or final-cap failures.
 
-### Files
+Output is still fragmented MP4. Flattening is deferred unless a supported
+player fails or measured overhead repeatedly harms the cap promise. The public
+syndication resolver is undocumented and remains the fragile source-resolution
+dependency; a carefully bound fallback belongs to Milestone D.
 
-```
-spike/
-  spike.mjs              orchestrator / CLI
-  src/parse-hls.mjs      master + media playlist parser (byte-range AND discrete segments)
-  src/select-variant.mjs exact sizing + "highest variant under cap"
-  src/fetch-stream.mjs   fetch init+segments (honors byte-ranges) → one fMP4 buffer
-  src/mux-ffmpeg.mjs     reference muxer (ffmpeg -c copy) — ground truth, NOT the browser path
-  src/mux-mp4box.mjs     browser-viable JS muxer (mp4box.js) — the validated stack
-  src/probe.mjs          ffprobe + full-decode verification
-```
+## Project records
 
-Requires Node 18+ (built on 22) and `ffmpeg`/`ffprobe` on PATH (used only for the reference
-muxer and verification — the shipped extension would not depend on them).
+- [`CLAUDE.md`](CLAUDE.md) — operating contract
+- [`CONTEXT.md`](CONTEXT.md) — product/architecture context
+- [`ROADMAP.md`](ROADMAP.md) and [`TASKS.md`](TASKS.md) — release plan/checklist
+- [`CHANGELOG.md`](CHANGELOG.md) — unreleased Milestone C behavior
+- [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — mp4box provenance/license
+- [`evidence/milestone-c.md`](evidence/milestone-c.md) — sanitized acceptance record
