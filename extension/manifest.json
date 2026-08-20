@@ -2,15 +2,18 @@
   "manifest_version": 3,
   "name": "Twitter Video Downloader (Size-Capped)",
   "version": "0.1.0",
-  "description": "Download Twitter/X videos at the best resolution under a chosen size cap (e.g. ≤10 MB for Discord).",
+  "minimum_chrome_version": "109",
+  "description": "Download one selected Twitter/X video as a validated MP4 within a chosen final-file cap in MiB.",
   "permissions": ["downloads", "storage", "offscreen"],
   "host_permissions": [
     "https://x.com/*",
     "https://twitter.com/*",
-    "https://*.twimg.com/*"
+    "https://cdn.syndication.twimg.com/*",
+    "https://video.twimg.com/*"
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "background.js",
+    "type": "module"
   },
   "action": {
     "default_title": "Twitter Video Downloader",
@@ -33,6 +36,12 @@
       "js": ["content.js"],
       "css": ["content.css"],
       "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["lib/content-dom.js"],
+      "matches": ["https://x.com/*", "https://twitter.com/*"]
     }
   ]
 }

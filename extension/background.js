@@ -1,98 +1,162 @@
-// Service worker (classic). Thin router: receives a download job from the content button or the
-// popup, ensures the offscreen document is alive + ready, sends the job, and awaits the result via
-// a DECOUPLED tvd-result message (the offscreen's async sendResponse channel proved unreliable —
-// it resolved to undefined). Offscreen progress is relayed here via tvd-log for easy inspection.
+import {
+  assertOffscreenResult,
+  createExclusiveRunner,
+  createPendingRegistry,
+  normalizeDownloadJob,
+  waitForDownloadCompletion,
+} from './lib/background-core.js';
+import { DEFAULT_CAP_MIB, validateCapMiB } from './lib/contract.js';
+import { TvdError, publicError } from './lib/errors.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
+const pending = createPendingRegistry();
+const jobGate = createExclusiveRunner();
+let creatingOffscreen = null;
 
 async function hasOffscreen() {
   if (chrome.offscreen?.hasDocument) return chrome.offscreen.hasDocument();
-  const contexts = (await chrome.runtime.getContexts?.({ contextTypes: ['OFFSCREEN_DOCUMENT'] })) || [];
-  return contexts.length > 0;
+  if (chrome.runtime.getContexts) {
+    const contexts = await chrome.runtime.getContexts({
+      contextTypes: ['OFFSCREEN_DOCUMENT'],
+      documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)],
+    });
+    return contexts.length > 0;
+  }
+  const controlled = (await globalThis.clients?.matchAll?.()) || [];
+  return controlled.some((client) => client.url === chrome.runtime.getURL(OFFSCREEN_URL));
 }
 
-let creating = null;
 async function ensureOffscreen() {
   if (await hasOffscreen()) return;
-  if (!creating) {
-    creating = chrome.offscreen.createDocument({
+  if (!creatingOffscreen) {
+    creatingOffscreen = chrome.offscreen.createDocument({
       url: OFFSCREEN_URL,
       reasons: ['BLOBS'],
-      justification: 'Remux HLS video+audio fMP4 into one MP4 and create a downloadable blob.',
-    }).catch((e) => {
-      if (!/single offscreen|already/i.test(String(e?.message))) throw e;
-    }).finally(() => { creating = null; });
+      justification: 'Remux one user-selected HLS video and optional audio into a local MP4 blob.',
+    }).catch((error) => {
+      if (!/single offscreen|already/i.test(String(error?.message))) throw error;
+    }).finally(() => { creatingOffscreen = null; });
   }
-  await creating;
+  await creatingOffscreen;
 }
 
-async function waitForOffscreenReady(timeoutMs = 5000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
+async function waitForOffscreenReady(timeoutMs = 5_000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
     try {
-      const r = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'tvd-ping' });
-      if (r?.ready) return;
-    } catch (_) { /* no receiver yet */ }
-    await new Promise((res) => setTimeout(res, 120));
+      const response = await chrome.runtime.sendMessage({ target: 'offscreen', type: 'tvd-ping' });
+      if (response?.ready) return;
+    } catch { /* listener is not registered yet */ }
+    await new Promise((resolve) => setTimeout(resolve, 120));
   }
-  throw new Error('offscreen document did not become ready');
+  throw new TvdError('OFFSCREEN_TIMEOUT', 'The offscreen document did not become ready.');
 }
 
-async function getCapMB() {
-  const { capMB } = await chrome.storage.sync.get({ capMB: 10 });
-  return capMB;
-}
-
-// jobId -> { resolve } for decoupled results coming back as tvd-result messages.
-const pending = new Map();
-
-function awaitResult(jobId, timeoutMs = 90000) {
-  return new Promise((resolve, reject) => {
-    pending.set(jobId, { resolve });
-    setTimeout(() => {
-      if (pending.has(jobId)) { pending.delete(jobId); reject(new Error('offscreen timed out (no result in 90s)')); }
-    }, timeoutMs);
-  });
-}
-
-async function handleDownload(job) {
-  await ensureOffscreen();
-  await waitForOffscreenReady();
-  const capMB = job.capMB ?? (await getCapMB());
-  const jobId = (crypto.randomUUID && crypto.randomUUID()) || String(Date.now() + Math.random());
-
-  const resultPromise = awaitResult(jobId);
-  // Forward ONLY the fields the offscreen needs. Do NOT spread `job` — it carries
-  // `type: 'tvd-download'`, which would clobber `type: 'tvd-run'` and the offscreen would ignore it.
-  const ack = await chrome.runtime.sendMessage({
-    target: 'offscreen', type: 'tvd-run', jobId,
-    statusId: job.statusId, tweetUrl: job.tweetUrl, masterUrl: job.masterUrl, capMB,
-  });
-  if (!ack?.accepted) console.warn('[TVD] offscreen did not ack the job (ack:', ack, ')');
-
-  const res = await resultPromise; // delivered via tvd-result
-  if (!res.ok) throw new Error(res.error || 'remux failed');
-
-  const filename = res.filename.replace(/[\/\\:*?"<>|]/g, '_');
+async function storedCapMiB() {
+  const stored = await chrome.storage.sync.get(['capMiB', 'capMB']);
+  const candidate = stored.capMiB ?? stored.capMB ?? DEFAULT_CAP_MIB;
   try {
-    await chrome.downloads.download({ url: res.blobUrl, filename, saveAs: false });
-  } catch (e) {
-    throw new Error(`chrome.downloads failed on the blob URL: ${e?.message || e}`);
+    const valid = validateCapMiB(candidate).capMiB;
+    if (stored.capMiB === undefined || stored.capMB !== undefined) {
+      await chrome.storage.sync.set({ capMiB: valid });
+      if (stored.capMB !== undefined) await chrome.storage.sync.remove('capMB');
+    }
+    return valid;
+  } catch {
+    await chrome.storage.sync.set({ capMiB: DEFAULT_CAP_MIB });
+    if (stored.capMB !== undefined) await chrome.storage.sync.remove('capMB');
+    return DEFAULT_CAP_MIB;
   }
-  return { ok: true, filename, resolution: res.resolution, bytes: res.bytes };
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === 'tvd-log') { console.log('[TVD][offscreen]', msg.text); return; }
-  if (msg?.type === 'tvd-result') {
-    const p = pending.get(msg.jobId);
-    if (p) { pending.delete(msg.jobId); p.resolve(msg); }
+function newJobId() {
+  return crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+async function releaseBlob(jobId) {
+  try { await chrome.runtime.sendMessage({ target: 'offscreen', type: 'tvd-release-blob', jobId }); } catch { /* bounded fallback in offscreen */ }
+}
+
+async function handleDownload(message) {
+  const job = normalizeDownloadJob(message, await storedCapMiB());
+  const jobId = newJobId();
+  let resultHasBlob = false;
+  try {
+    await ensureOffscreen();
+    await waitForOffscreenReady();
+    const resultPromise = pending.wait(jobId, 5 * 60_000);
+    let acknowledgement;
+    try {
+      acknowledgement = await chrome.runtime.sendMessage({
+        target: 'offscreen',
+        type: 'tvd-run',
+        jobId,
+        statusId: job.statusId,
+        attachmentIndex: job.attachmentIndex,
+        masterUrl: job.masterUrl,
+        capMiB: job.capMiB,
+      });
+      if (!acknowledgement?.accepted) {
+        throw new TvdError(acknowledgement?.code || 'BUSY', acknowledgement?.error || 'The offscreen pipeline did not accept the job.');
+      }
+    } catch (error) {
+      pending.reject(jobId, error);
+      await resultPromise.catch(() => {});
+      throw error;
+    }
+
+    const rawResult = await resultPromise;
+    resultHasBlob = Boolean(rawResult?.ok && rawResult?.blobUrl);
+    const result = assertOffscreenResult(rawResult, job, chrome.runtime.getURL(''));
+    let downloadId;
+    try {
+      downloadId = await chrome.downloads.download({
+        url: result.blobUrl,
+        filename: result.filename,
+        saveAs: false,
+        conflictAction: 'uniquify',
+      });
+      if (!Number.isInteger(downloadId)) throw new Error('No download id was returned.');
+      await waitForDownloadCompletion(chrome.downloads, downloadId);
+    } catch (error) {
+      if (error instanceof TvdError) throw error;
+      throw new TvdError('DOWNLOAD_FAILED', 'Chrome could not save the final MP4.', { cause: error });
+    }
+    return {
+      ok: true,
+      filename: result.filename,
+      resolution: result.resolution,
+      finalBytes: result.finalBytes,
+      bytes: result.finalBytes,
+      capBytes: result.capBytes,
+      sizeMethod: result.sizeMethod,
+      sourceBytes: result.sourceBytes,
+      projectedBytes: result.projectedBytes,
+      audio: result.audio,
+      audioChannels: result.audioChannels,
+      downgraded: result.downgraded,
+    };
+  } finally {
+    if (resultHasBlob) await releaseBlob(jobId);
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
+  if (message?.type === 'tvd-log') {
+    console.log('[TVD][offscreen]', message.stage || 'pipeline');
     return;
   }
-  if (msg?.type === 'tvd-download') {
-    handleDownload(msg)
-      .then(sendResponse)
-      .catch((e) => { console.error('[TVD] download failed:', e); sendResponse({ ok: false, error: String(e?.message || e) }); });
-    return true; // async response
+  if (message?.type === 'tvd-result') {
+    if (!pending.resolve(message.jobId, message)) releaseBlob(message.jobId);
+    return;
   }
+  if (message?.type !== 'tvd-download') return;
+  jobGate.run(() => handleDownload(message))
+    .then(sendResponse)
+    .catch((error) => {
+      const safe = publicError(error, 'DOWNLOAD_FAILED', 'The download failed.');
+      console.error('[TVD]', safe.code, safe.error);
+      sendResponse({ ok: false, ...safe });
+    });
+  return true;
 });

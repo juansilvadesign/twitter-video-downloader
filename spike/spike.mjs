@@ -8,7 +8,7 @@
 // Twitter/X (separate EXT-X-MEDIA audio group + H.264 video variants, CMAF fMP4). Point it at a
 // real Twitter master playlist with no code change:
 //
-//   node spike.mjs                              # Apple test stream, 10 MB cap, first 30 s
+//   node spike.mjs                              # Apple test stream, 10 MiB cap, first 30 s
 //   node spike.mjs --cap=8 --seconds=20
 //   node spike.mjs "https://video.twimg.com/.../<master>.m3u8" --cap=10
 //
@@ -19,34 +19,29 @@
 import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseMaster, parseMedia, trimMedia } from './src/parse-hls.mjs';
-import { renditionSize, selectVariant, MB } from './src/select-variant.mjs';
+import { parseMaster } from './src/parse-hls.mjs';
+import { selectVariant, MB } from './src/select-variant.mjs';
 import { fetchRendition } from './src/fetch-stream.mjs';
 import { muxFfmpeg } from './src/mux-ffmpeg.mjs';
 import { muxMp4box } from './src/mux-mp4box.mjs';
 import { probe, decodeCheck } from './src/probe.mjs';
+import { validateCapMiB } from '../extension/lib/contract.js';
+import { fetchManifestText } from '../extension/lib/http.js';
 
 const APPLE = 'https://devstreaming-cdn.apple.com/videos/streaming/examples/img_bipbop_adv_example_fmp4/master.m3u8';
-const fmtMB = (b) => (b / MB).toFixed(2) + ' MB';
+const fmtMiB = (bytes) => Number.isFinite(bytes) ? `${(bytes / MB).toFixed(2)} MiB` : 'unknown';
+
+function validateHttps(value) {
+  const url = new URL(value);
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash) throw new Error('Spike inputs must be plain HTTPS URLs.');
+  return url.href;
+}
 
 async function fetchText(url) {
-  const r = await fetch(url);
-  if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
-  return r.text();
+  return fetchManifestText(url, { validateUrl: validateHttps });
 }
 
-function pickAudioRendition(audioGroups, videoVariants) {
-  if (!Object.keys(audioGroups).length) return null;
-  // Pair with the audio group that the highest-bitrate AAC (mp4a) video variant references.
-  // Correct for both Twitter (-> audio-128000) and Apple (-> AAC "aud1", skipping AC-3/EC-3).
-  const aac = videoVariants
-    .filter((v) => /mp4a/i.test(v.codecs || ''))
-    .sort((a, b) => (b.avgBandwidth || b.bandwidth || 0) - (a.avgBandwidth || a.bandwidth || 0));
-  const group = (aac[0]?.audioGroup && audioGroups[aac[0].audioGroup]) ||
-    Object.values(audioGroups).find((g) => g.some((r) => r.channels === 2)) ||
-    Object.values(audioGroups)[0];
-  return group.find((r) => r.def) || group[0];
-}
+const safeError = (error) => String(error?.stack || error?.message || error).replace(/https:\/\/\S+/g, '<redacted-url>');
 
 async function main() {
   const args = process.argv.slice(2);
@@ -55,9 +50,9 @@ async function main() {
     const a = args.find((x) => x.startsWith(`--${flag}=`));
     return a ? Number(a.split('=')[1]) : def;
   };
-  const capMB = num('cap', 10);
+  const capMiB = validateCapMiB(num('cap', 10)).capMiB;
   const maxSeconds = num('seconds', 30); // 0 = whole video
-  const capBytes = capMB * MB;
+  const capBytes = Math.floor(capMiB * MB);
   // Label outputs by source host so Apple-test vs Twitter runs don't clobber each other.
   const srcLabel = (() => {
     try { return new URL(masterUrl).hostname.split('.').slice(-2, -1)[0] || 'src'; } catch { return 'src'; }
@@ -68,56 +63,55 @@ async function main() {
   await mkdir(outDir, { recursive: true });
 
   console.log('\n=== Twitter Video Downloader — no-UI spike ===');
-  console.log(`master  : ${masterUrl}`);
-  console.log(`cap     : ${capMB} MB${maxSeconds ? `   (first ${maxSeconds}s slice)` : ''}\n`);
+  console.log(`source  : ${new URL(masterUrl).hostname} (full URL intentionally omitted)`);
+  console.log(`cap     : ${capMiB} MiB${maxSeconds ? `   (first ${maxSeconds}s slice)` : ''}\n`);
 
   // 1. master playlist
-  const { videoVariants, audioGroups } = parseMaster(await fetchText(masterUrl), masterUrl);
+  const { videoVariants, audioGroups } = parseMaster(await fetchText(masterUrl), masterUrl, { validateUrl: validateHttps });
   console.log(`Parsed master: ${videoVariants.length} video variants; ` +
     `audio groups: ${Object.keys(audioGroups).join(', ') || '(none — muxed)'}`);
 
-  // 2. audio rendition (sized once; shared across video variants)
-  const audioRend = pickAudioRendition(audioGroups, videoVariants);
-  let audioMedia = null, audioBytes = 0;
-  if (audioRend) {
-    audioMedia = trimMedia(parseMedia(await fetchText(audioRend.uri), audioRend.uri), maxSeconds);
-    ({ bytes: audioBytes } = await renditionSize(audioMedia));
-    console.log(`Audio   : group "${audioRend.groupId}" ${audioRend.channels || '?'}ch -> ${fmtMB(audioBytes)}\n`);
-  } else {
-    console.log('Audio   : none separate (muxed into the video variant)\n');
-  }
-
-  // 3. size-capped selection (exact size read BEFORE downloading any media)
-  console.log('Measuring variants — highest whose (video + audio) fits the cap:');
+  // 2. size-capped selection. Each video is measured with its compatible audio group.
+  console.log('Measuring compatible video/audio pairs with final-container reserve:');
   const { chosen } = await selectVariant({
-    videoVariants, audioBytes, capBytes, maxSeconds,
+    videoVariants, audioGroups, capBytes, maxSeconds,
+    getText: fetchText,
+    validateUrl: validateHttps,
     log: (r) => console.log(
       `  ${(r.resolution || '?').padEnd(11)} ` +
-      `vid ${fmtMB(r.videoBytes).padStart(9)}  total ${fmtMB(r.total).padStart(9)} ` +
-      `[${r.method}]  est ${r.estimate ? fmtMB(r.estimate).padStart(9) : '     n/a'}  ${r.fits ? 'FITS' : 'over'}`),
+      `source ${fmtMiB(r.sourceBytes).padStart(11)}  projected ${fmtMiB(r.projectedBytes).padStart(11)} ` +
+      `[${r.sizeMethod}]  ${r.fits ? 'FITS' : 'over'}`),
   });
 
   if (!chosen) {
-    console.log(`\nNo variant fits under ${capMB} MB (even the lowest exceeds the cap).`);
+    console.log(`\nNo variant fits under ${capMiB} MiB after the conservative final-container reserve.`);
     console.log('Per the spec, a cap below the lowest variant is the later "transcode" version (out of v1 scope).');
     process.exit(2);
   }
-  console.log(`\nChosen  : ${chosen.resolution} @ ${(chosen.avgBandwidth / 1e6).toFixed(2)} Mbps ` +
-    `-> ${fmtMB(chosen.total)} total (<= ${capMB} MB)\n`);
+  console.log(`\nChosen  : ${chosen.resolution} @ ${(chosen.bitrate / 1e6).toFixed(2)} Mbps ` +
+    `-> ${fmtMiB(chosen.sourceBytes)} source, ${fmtMiB(chosen.projectedBytes)} projected\n`);
 
-  // 4. download the chosen renditions
+  // 3. download the chosen renditions
   const prog = (label) => (d, t) => process.stdout.write(`\r${label} ${d}/${t}`);
   process.stdout.write('Fetching video segments...');
-  const videoBuf = await fetchRendition(chosen.media, { onProgress: prog('Fetching video segments...') });
-  console.log(` -> ${fmtMB(videoBuf.length)}`);
+  const videoBuf = await fetchRendition(chosen.videoMedia, {
+    onProgress: prog('Fetching video segments...'),
+    validateUrl: validateHttps,
+    expectedBytes: chosen.videoSize.exact ? chosen.videoSize.bytes : undefined,
+  });
+  console.log(` -> ${fmtMiB(videoBuf.length)}`);
   let audioBuf = null;
-  if (audioMedia) {
+  if (chosen.audioMedia) {
     process.stdout.write('Fetching audio segments...');
-    audioBuf = await fetchRendition(audioMedia, { onProgress: prog('Fetching audio segments...') });
-    console.log(` -> ${fmtMB(audioBuf.length)}`);
+    audioBuf = await fetchRendition(chosen.audioMedia, {
+      onProgress: prog('Fetching audio segments...'),
+      validateUrl: validateHttps,
+      expectedBytes: chosen.audioSize.exact ? chosen.audioSize.bytes : undefined,
+    });
+    console.log(` -> ${fmtMiB(audioBuf.length)}`);
   }
 
-  // 5. remux with both backends, then verify each output
+  // 4. remux with both backends, then verify each output
   const results = [];
   for (const [name, fn] of [['ffmpeg-copy', muxFfmpeg], ['mp4box.js', muxMp4box]]) {
     const out = join(outDir, `out.${srcLabel}.${name.replace(/[^a-z0-9]/gi, '_')}.mp4`);
@@ -128,27 +122,29 @@ async function main() {
       const dec = await decodeCheck(out);
       const v = info.streams.find((s) => s.type === 'video');
       const a = info.streams.find((s) => s.type === 'audio');
-      const tracksOk = !!v && (!audioMedia || !!a);
+      const tracksOk = !!v && (!chosen.audioMedia || !!a);
       const sz = (await stat(out)).size;
       console.log('written');
-      console.log(`   size   : ${fmtMB(sz)}   duration ${info.durationSec?.toFixed(1)}s`);
+      console.log(`   size   : ${fmtMiB(sz)}   duration ${info.durationSec?.toFixed(1)}s`);
       console.log(`   video  : ${v ? `${v.codec} ${v.width}x${v.height}` : 'MISSING'}`);
-      console.log(`   audio  : ${a ? `${a.codec} ${a.channels}ch` : (audioMedia ? 'MISSING' : 'n/a')}`);
+      console.log(`   audio  : ${a ? `${a.codec} ${a.channels}ch` : (chosen.audioMedia ? 'MISSING' : 'n/a')}`);
       const decNote = dec.ok
         ? (dec.warnings
           ? `decodable (${dec.warnings} benign non-monotonic-DTS warning(s) — Twitter B-frames, same as yt-dlp)`
           : 'clean (fully decodable)')
         : 'FATAL -> ' + dec.fatal.split('\n')[0];
       console.log(`   decode : ${decNote}`);
-      results.push({ name, ok: tracksOk && dec.ok, tracksOk, decodeOk: dec.ok, out });
+      const capOk = sz <= capBytes;
+      console.log(`   cap    : ${capOk ? 'within' : 'OVER'} ${capMiB} MiB`);
+      results.push({ name, ok: tracksOk && dec.ok && capOk, tracksOk, decodeOk: dec.ok, capOk, out });
     } catch (e) {
       console.log(`FAILED: ${e.message || e}`);
-      if (process.env.SPIKE_DEBUG) console.log(e.stack || '');
+      if (process.env.SPIKE_DEBUG) console.log(safeError(e));
       results.push({ name, ok: false, error: e.message || String(e) });
     }
   }
 
-  // 6. verdict
+  // 5. verdict
   console.log('\n=== Verdict ===');
   for (const r of results) {
     console.log(`  ${r.ok ? 'PASS' : 'FAIL'}  ${r.name}` +
@@ -162,4 +158,4 @@ async function main() {
   console.log('');
 }
 
-main().catch((e) => { console.error('\nSPIKE ERROR:', e); process.exit(1); });
+main().catch((e) => { console.error('\nSPIKE ERROR:', safeError(e)); process.exit(1); });

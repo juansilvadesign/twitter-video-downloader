@@ -1,102 +1,230 @@
-// Browser-viable JS muxer (mp4box.js): parse the separate fMP4 renditions, rebuild ONE MP4 with
-// both tracks, interleaving samples by DTS. Returns the MP4 as a Uint8Array. This is the exact
-// approach validated end-to-end on real Twitter HLS by the spike (no transcode, no ffmpeg.wasm).
-//
-// mp4box is loaded as a CLASSIC script in offscreen.html (so it attaches to the global as MP4Box
-// and has access to `window`), BEFORE this module runs.
+import { TvdError } from './errors.js';
+import { validateFragmentedMp4 } from './mp4-structure.js';
 
-// Read mp4box lazily at call time (it's loaded as a classic <script> in offscreen.html). Doing
-// this lazily — instead of at module top level — means this module always evaluates, so the
-// offscreen listener registers even if mp4box somehow isn't ready, and the error is reported clearly.
-// Loaded as a classic browser script, mp4box exposes `createFile` ON the MP4Box object, but
-// `DataStream`, `Log`, `BoxParser`, etc. are SEPARATE globals (not under MP4Box — that's only the
-// case in the Node/CommonJS build). So grab DataStream/Log from globalThis, not from MP4Box.
-function getMP4Box() {
-  const M = globalThis.MP4Box;
-  if (!M) throw new Error('mp4box not loaded — offscreen.html must load vendor/mp4box.all.js before offscreen.js');
-  globalThis.Log?.setLogLevel?.(globalThis.Log.error);
-  return M;
+function dependencies(options = {}) {
+  const MP4Box = options.MP4Box || globalThis.MP4Box;
+  const DataStream = options.DataStream || globalThis.DataStream || MP4Box?.DataStream;
+  const Log = options.Log || globalThis.Log || MP4Box?.Log;
+  if (!MP4Box?.createFile) throw new TvdError('REMUX_FAILED', 'mp4box is not available in the remux context.');
+  if (!DataStream) throw new TvdError('REMUX_FAILED', 'mp4box DataStream is not available.');
+  Log?.setLogLevel?.(Log.error);
+  return { MP4Box, DataStream };
 }
 
-function getDataStream() {
-  const DS = globalThis.DataStream;
-  if (!DS) throw new Error('mp4box DataStream global missing (vendor/mp4box.all.js did not load fully)');
-  return DS;
+function arrayBufferOf(bytes) {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 }
 
-/** Parse one single-track fMP4 (Uint8Array) -> { entry, timescale, width, height, samples[] }. */
-function loadTrack(bytes, label) {
-  const MP4Box = getMP4Box();
+function withParseTimeout(reject, timeoutMs, setTimer) {
+  return setTimer(() => reject(new TvdError('REMUX_FAILED', 'mp4box parsing did not reach sample completion.')), timeoutMs);
+}
+
+/** Parse one single-track rendition and settle from explicit ready + expected-sample callbacks. */
+function loadTrack(bytes, kind, options = {}) {
+  const { MP4Box } = dependencies(options);
+  const timeoutMs = options.parseTimeoutMs || 8_000;
+  const setTimer = options.setTimer || setTimeout;
+  const clearTimer = options.clearTimer || clearTimeout;
   return new Promise((resolve, reject) => {
     const file = MP4Box.createFile();
-    const res = { entry: null, timescale: 1, width: 0, height: 0, samples: [] };
-    file.onError = (e) => reject(new Error(`mp4box parse (${label}): ${e}`));
+    const result = { entry: null, timescale: 0, width: 0, height: 0, samples: [], codec: '', duration: 0 };
+    let expectedSamples = null;
+    let settled = false;
+    let timer;
+    timer = withParseTimeout(fail, timeoutMs, setTimer);
+
+    function finish(value) {
+      if (settled) return;
+      settled = true;
+      clearTimer(timer);
+      resolve(value);
+    }
+    function fail(error) {
+      if (settled) return;
+      settled = true;
+      clearTimer(timer);
+      reject(error instanceof TvdError ? error : new TvdError('REMUX_FAILED', `mp4box could not parse the ${kind} rendition.`, { cause: error }));
+    }
+    function maybeFinish() {
+      if (result.entry && expectedSamples > 0 && result.samples.length >= expectedSamples) finish(result);
+    }
+
+    file.onError = (error) => fail(new TvdError('REMUX_FAILED', `mp4box rejected the ${kind} rendition.`, { cause: error }));
     file.onReady = (info) => {
-      const t = info.tracks[0];
-      const trak = file.getTrackById(t.id);
-      res.timescale = trak.mdia.mdhd.timescale;
-      res.entry = trak.mdia.minf.stbl.stsd.entries[0];
-      res.width = res.entry.width;
-      res.height = res.entry.height;
-      file.setExtractionOptions(t.id, null, { nbSamples: 1_000_000 });
-      file.start();
-    };
-    file.onSamples = (_id, _user, samples) => {
-      for (const s of samples) {
-        res.samples.push({ data: s.data, duration: s.duration, dts: s.dts, cts: s.cts, is_sync: s.is_sync });
+      try {
+        if (info.tracks.length !== 1) throw new TvdError('UNSUPPORTED_HLS', `The ${kind} rendition must contain exactly one track.`);
+        const trackInfo = info.tracks[0];
+        const codec = String(trackInfo.codec || '').toLowerCase();
+        if (kind === 'video' && !(codec.startsWith('avc1') || codec.startsWith('avc3'))) {
+          throw new TvdError('UNSUPPORTED_HLS', 'The selected video track is not H.264.');
+        }
+        if (kind === 'audio' && !codec.startsWith('mp4a')) {
+          throw new TvdError('UNSUPPORTED_HLS', 'The selected audio track is not AAC.');
+        }
+        const track = file.getTrackById(trackInfo.id);
+        result.timescale = track.mdia.mdhd.timescale;
+        result.entry = track.mdia.minf.stbl.stsd.entries[0];
+        result.width = result.entry.width || trackInfo.video?.width || 0;
+        result.height = result.entry.height || trackInfo.video?.height || 0;
+        result.codec = codec;
+        result.duration = trackInfo.duration / trackInfo.timescale;
+        expectedSamples = trackInfo.nb_samples;
+        if (!Number.isSafeInteger(expectedSamples) || expectedSamples <= 0) {
+          throw new TvdError('INVALID_MEDIA', `The ${kind} rendition contains no declared samples.`);
+        }
+        file.setExtractionOptions(trackInfo.id, null, { nbSamples: expectedSamples });
+        file.start();
+      } catch (error) {
+        fail(error);
       }
     };
-    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
-    ab.fileStart = 0;
-    file.appendBuffer(ab);
-    file.flush();
-    queueMicrotask(() => {
-      if (!res.entry) reject(new Error(`mp4box parse (${label}): no track found`));
-      else if (res.samples.length === 0) reject(new Error(`mp4box parse (${label}): no samples extracted`));
-      else resolve(res);
-    });
+    file.onSamples = (_trackId, _user, samples) => {
+      try {
+        for (const sample of samples) {
+          result.samples.push({
+            data: sample.data,
+            duration: sample.duration,
+            dts: sample.dts,
+            cts: sample.cts,
+            is_sync: sample.is_sync,
+          });
+        }
+        maybeFinish();
+      } catch (error) {
+        fail(error);
+      }
+    };
+
+    try {
+      const buffer = arrayBufferOf(bytes);
+      buffer.fileStart = 0;
+      file.appendBuffer(buffer);
+      file.flush();
+      maybeFinish();
+    } catch (error) {
+      fail(error);
+    }
   });
 }
 
-/** Re-serialize a parsed avcC into a raw AVCDecoderConfigurationRecord ArrayBuffer (no box header). */
-function avcConfigBytes(entry) {
-  if (!entry.avcC) throw new Error('video sample entry has no avcC');
-  const DataStream = getDataStream();
-  const ds = new DataStream(undefined, 0, DataStream.BIG_ENDIAN);
-  entry.avcC.write(ds);
-  return ds.buffer.slice(8);
+function avcConfigBytes(entry, DataStream) {
+  if (!entry.avcC) throw new TvdError('REMUX_FAILED', 'The H.264 sample entry has no decoder configuration.');
+  const stream = new DataStream(undefined, 0, DataStream.BIG_ENDIAN);
+  entry.avcC.write(stream);
+  return stream.buffer.slice(8);
 }
 
-/** Remux separate video + audio fMP4 (Uint8Array each) into one MP4 (Uint8Array). */
-export async function muxMp4box(videoBytes, audioBytes) {
-  const MP4Box = getMP4Box();
-  const v = await loadTrack(videoBytes, 'video');
-  const a = audioBytes ? await loadTrack(audioBytes, 'audio') : null;
-
-  const out = MP4Box.createFile();
-  const vId = out.addTrack({
-    type: 'avc1', hdlr: 'vide', timescale: v.timescale,
-    width: v.width, height: v.height, avcDecoderConfigRecord: avcConfigBytes(v.entry),
+/** Remux separate H.264 and optional AAC fMP4 renditions without transcoding. */
+export async function muxMp4box(videoBytes, audioBytes, options = {}) {
+  const { MP4Box, DataStream } = dependencies(options);
+  const video = await loadTrack(videoBytes, 'video', options);
+  const audio = audioBytes ? await loadTrack(audioBytes, 'audio', options) : null;
+  const output = MP4Box.createFile();
+  const videoTrackId = output.addTrack({
+    type: 'avc1',
+    hdlr: 'vide',
+    timescale: video.timescale,
+    width: video.width,
+    height: video.height,
+    avcDecoderConfigRecord: avcConfigBytes(video.entry, DataStream),
   });
-
-  let aId = null;
-  if (a) {
-    if (!a.entry.esds) throw new Error(`audio sample entry "${a.entry.type}" has no esds (not AAC/mp4a)`);
-    aId = out.addTrack({
-      type: 'mp4a', hdlr: 'soun', timescale: a.timescale,
-      channel_count: a.entry.channel_count, samplesize: a.entry.samplesize || 16,
-      samplerate: a.entry.samplerate, description: a.entry.esds,
+  let audioTrackId = null;
+  if (audio) {
+    if (!audio.entry.esds) throw new TvdError('REMUX_FAILED', 'The AAC sample entry has no decoder configuration.');
+    audioTrackId = output.addTrack({
+      type: 'mp4a',
+      hdlr: 'soun',
+      timescale: audio.timescale,
+      channel_count: audio.entry.channel_count,
+      samplesize: audio.entry.samplesize || 16,
+      samplerate: audio.entry.samplerate,
+      description: audio.entry.esds,
     });
   }
 
-  // Interleave samples across tracks by decode time so fragments are time-ordered.
-  const events = [];
-  for (const s of v.samples) events.push({ t: s.dts / v.timescale, id: vId, s });
-  if (a) for (const s of a.samples) events.push({ t: s.dts / a.timescale, id: aId, s });
-  events.sort((x, y) => x.t - y.t);
-  for (const e of events) {
-    out.addSample(e.id, e.s.data, { duration: e.s.duration, cts: e.s.cts, dts: e.s.dts, is_sync: e.s.is_sync });
+  const samples = [];
+  for (const sample of video.samples) samples.push({ time: sample.dts / video.timescale, id: videoTrackId, sample });
+  if (audio) for (const sample of audio.samples) samples.push({ time: sample.dts / audio.timescale, id: audioTrackId, sample });
+  samples.sort((left, right) => left.time - right.time || left.id - right.id);
+  for (const { id, sample } of samples) {
+    output.addSample(id, sample.data, {
+      duration: sample.duration,
+      cts: sample.cts,
+      dts: sample.dts,
+      is_sync: sample.is_sync,
+    });
   }
+  const bytes = new Uint8Array(output.getBuffer());
+  if (bytes.byteLength === 0) throw new TvdError('REMUX_FAILED', 'mp4box produced an empty output.');
+  validateFragmentedMp4(bytes);
+  return bytes;
+}
 
-  return new Uint8Array(out.getBuffer());
+function normalizedTrack(track) {
+  const type = track.type || (track.video ? 'video' : track.audio ? 'audio' : 'unknown');
+  return {
+    type,
+    codec: String(track.codec || '').toLowerCase(),
+    width: track.video?.width || 0,
+    height: track.video?.height || 0,
+    channels: track.audio?.channel_count || 0,
+    duration: track.timescale ? (track.duration || track.samples_duration || 0) / track.timescale : 0,
+    samples: track.nb_samples || 0,
+  };
+}
+
+/** Validate the output structure/tracks before a Blob can reach chrome.downloads. */
+export async function inspectMp4box(bytes, expectations = {}, options = {}) {
+  validateFragmentedMp4(bytes);
+  const { MP4Box } = dependencies(options);
+  const timeoutMs = options.parseTimeoutMs || 8_000;
+  const setTimer = options.setTimer || setTimeout;
+  const clearTimer = options.clearTimer || clearTimeout;
+  const tracks = await new Promise((resolve, reject) => {
+    const file = MP4Box.createFile();
+    let settled = false;
+    let timer;
+    timer = setTimer(() => fail(new TvdError('REMUX_FAILED', 'mp4box output inspection timed out.')), timeoutMs);
+    function finish(value) { if (!settled) { settled = true; clearTimer(timer); resolve(value); } }
+    function fail(error) { if (!settled) { settled = true; clearTimer(timer); reject(error); } }
+    file.onError = (error) => fail(new TvdError('REMUX_FAILED', 'mp4box rejected its remuxed output.', { cause: error }));
+    file.onReady = (info) => finish(info.tracks.map(normalizedTrack));
+    try {
+      const buffer = arrayBufferOf(bytes);
+      buffer.fileStart = 0;
+      file.appendBuffer(buffer);
+      file.flush();
+    } catch (error) {
+      fail(new TvdError('REMUX_FAILED', 'mp4box could not inspect its remuxed output.', { cause: error }));
+    }
+  });
+
+  const video = tracks.find((track) => track.type === 'video');
+  const audio = tracks.find((track) => track.type === 'audio');
+  if (!video || !(video.codec.startsWith('avc1') || video.codec.startsWith('avc3')) || video.samples <= 0) {
+    throw new TvdError('REMUX_FAILED', 'The final MP4 is missing a valid H.264 video track.');
+  }
+  if (expectations.audio && (!audio || !audio.codec.startsWith('mp4a') || audio.samples <= 0)) {
+    throw new TvdError('REMUX_FAILED', 'The final MP4 is missing its expected AAC audio track.');
+  }
+  if (!expectations.audio && audio) throw new TvdError('REMUX_FAILED', 'The final MP4 contains an unexpected audio track.');
+  if (expectations.width && (video.width !== expectations.width || video.height !== expectations.height)) {
+    throw new TvdError('REMUX_FAILED', 'The final MP4 dimensions do not match the selected rendition.');
+  }
+  if (!Number.isFinite(video.duration) || video.duration <= 0) {
+    throw new TvdError('REMUX_FAILED', 'The final MP4 has an invalid duration.');
+  }
+  if (expectations.duration) {
+    const tolerance = Math.max(2, expectations.duration * 0.2);
+    if (Math.abs(video.duration - expectations.duration) > tolerance) {
+      throw new TvdError('REMUX_FAILED', 'The final MP4 duration is inconsistent with the selected rendition.');
+    }
+  }
+  if (audio) {
+    const tolerance = Math.max(2, video.duration * 0.2);
+    if (!Number.isFinite(audio.duration) || audio.duration <= 0 || Math.abs(audio.duration - video.duration) > tolerance) {
+      throw new TvdError('REMUX_FAILED', 'The final MP4 audio duration is inconsistent with its video.');
+    }
+  }
+  return { tracks, video, audio: audio || null, duration: video.duration, bytes: bytes.byteLength };
 }

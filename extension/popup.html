@@ -1,26 +1,28 @@
 <!doctype html>
-<html>
+<html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
   <h1>Twitter Video Downloader</h1>
+  <form id="download-form">
+    <label class="field" for="cap">
+      <span>Final file cap</span>
+      <span class="cap"><input id="cap" type="number" min="1" max="500" step="any" aria-describedby="cap-hint" required> MiB</span>
+    </label>
+    <p id="cap-hint" class="hint">1 MiB = 1,048,576 bytes. The saved MP4 will not exceed this cap.</p>
 
-  <label class="field">
-    <span>Max size</span>
-    <span class="cap"><input id="cap" type="number" min="1" max="500" step="1"> MB</span>
-  </label>
-  <p class="hint">Downloads the highest resolution that fits the cap (e.g. 10 MB for Discord).</p>
+    <label class="field col" for="link">
+      <span>Tweet or Twitter <code>.m3u8</code> link</span>
+      <input id="link" type="url" placeholder="https://x.com/user/status/123…" autocomplete="off" autofocus required>
+    </label>
 
-  <label class="field col">
-    <span>Paste a tweet or <code>.m3u8</code> link</span>
-    <input id="link" type="text" placeholder="https://x.com/user/status/123…" autocomplete="off">
-  </label>
+    <button id="go" type="submit">Download</button>
+    <p id="status" class="status" role="status" aria-live="polite"></p>
+  </form>
 
-  <button id="go">Download</button>
-  <p id="status" class="status"></p>
-
-  <script src="popup.js"></script>
+  <script type="module" src="popup.js"></script>
 </body>
 </html>

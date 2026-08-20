@@ -1,41 +1,108 @@
-// Resolve a tweet's HLS master playlist from a status ID, via Twitter's public syndication
-// endpoint (no auth, no login cookies). Token algorithm is the documented react-tweet one.
-//
-// NOTE: syndication is undocumented and is the most likely piece to need iteration if Twitter
-// changes it. Fallback strategy (not yet implemented): a webRequest/page sniff of the .m3u8 the
-// player loads. The download pipeline downstream is URL-agnostic, so only this resolver is fragile.
+import { assertTwitterMediaUrl, parseTweetUrl, validateStatusId } from './contract.js';
+import { TvdError } from './errors.js';
+import { timeoutSignal } from './http.js';
 
 function tweetToken(id) {
-  // ((id / 1e15) * PI) in base-36, with zeros and the dot stripped.
   return ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
 }
 
-/** Accepts a tweet URL or a bare numeric ID; returns the status ID string or null. */
-export function extractStatusId(urlOrId) {
-  if (!urlOrId) return null;
-  if (/^\d+$/.test(urlOrId)) return String(urlOrId);
-  const m = String(urlOrId).match(/status(?:es)?\/(\d+)/);
-  return m ? m[1] : null;
+export function extractStatusId(value) {
+  if (typeof value === 'string' && /^\d{5,20}$/.test(value)) return value;
+  try {
+    return parseTweetUrl(String(value)).statusId;
+  } catch {
+    return null;
+  }
 }
 
-/** -> { masterUrl, title }. Throws a human-readable error if the tweet has no downloadable video. */
-export async function resolveTweetVideo(statusId) {
-  const token = tweetToken(statusId);
-  const url = `https://cdn.syndication.twimg.com/tweet-result?id=${statusId}&lang=en&token=${token}`;
-  const r = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(20000) });
-  if (!r.ok) throw new Error(`syndication ${r.status} (tweet may be private, age-gated, or deleted)`);
-  const data = await r.json();
+function syndicationUrl(statusId) {
+  return `https://cdn.syndication.twimg.com/tweet-result?id=${statusId}&lang=en&token=${tweetToken(statusId)}`;
+}
 
-  const media = (data.mediaDetails || []).find((m) => m.video_info) ||
-    (data.video?.variants ? { video_info: { variants: data.video.variants } } : null);
-  if (!media?.video_info) throw new Error('this tweet has no video');
+function validateSyndicationResponseUrl(value) {
+  let parsed;
+  try { parsed = new URL(value); } catch { throw new TvdError('RESOLVE_FAILED', 'The tweet resolver redirected unexpectedly.'); }
+  if (parsed.protocol !== 'https:' || parsed.hostname !== 'cdn.syndication.twimg.com') {
+    throw new TvdError('RESOLVE_FAILED', 'The tweet resolver redirected outside its supported host.');
+  }
+}
 
-  const variants = media.video_info.variants || [];
-  const hls = variants.find((v) => /mpegurl/i.test(v.content_type || '') || /\.m3u8(\?|$)/i.test(v.url || ''));
-  if (!hls?.url) throw new Error('tweet video has no HLS (m3u8) variant');
+/** Resolve exactly one explicitly identified tweet attachment to one Twitter HLS master. */
+export async function resolveTweetVideo(statusId, {
+  attachmentIndex = null,
+  fetchImpl = globalThis.fetch,
+  signalFactory = timeoutSignal,
+  validateMasterUrl = (url) => assertTwitterMediaUrl(url, { master: true }),
+} = {}) {
+  const id = validateStatusId(statusId);
+  let response;
+  try {
+    response = await fetchImpl(syndicationUrl(id), {
+      headers: { accept: 'application/json' },
+      signal: signalFactory(20_000),
+    });
+  } catch (error) {
+    const timedOut = error?.name === 'TimeoutError' || error?.name === 'AbortError';
+    throw new TvdError(timedOut ? 'FETCH_TIMEOUT' : 'RESOLVE_FAILED', timedOut
+      ? 'The tweet resolver timed out.'
+      : 'The tweet could not be resolved.', { cause: error, retryable: timedOut });
+  }
+  if (response.status !== 200) {
+    throw new TvdError('RESOLVE_FAILED', `The tweet resolver returned HTTP ${response.status}. The post may be private, gated, or deleted.`);
+  }
+  validateSyndicationResponseUrl(response.url || syndicationUrl(id));
+  let data;
+  try { data = await response.json(); } catch (error) {
+    throw new TvdError('RESOLVE_FAILED', 'The tweet resolver returned invalid data.', { cause: error });
+  }
 
-  const title = (data.text || `twitter-${statusId}`)
-    .slice(0, 60).replace(/https?:\/\/\S+/g, '').replace(/[^\w\- ]+/g, '').trim().replace(/\s+/g, '-')
-    || `twitter-${statusId}`;
-  return { masterUrl: hls.url, title };
+  let media = Array.isArray(data.mediaDetails) ? data.mediaDetails.filter((item) => item?.video_info) : [];
+  let legacyFallback = false;
+  if (media.length === 0 && data.video?.variants) {
+    media = [{ video_info: { variants: data.video.variants } }];
+    legacyFallback = true;
+  }
+  if (media.length === 0) throw new TvdError('NO_VIDEO', 'This tweet has no downloadable video.');
+  if (attachmentIndex === null && media.length > 1) {
+    throw new TvdError('AMBIGUOUS_MEDIA', 'This tweet has multiple video attachments. Paste a /video/<n> URL to choose one.');
+  }
+  let selected;
+  let selectedIndex;
+  if (attachmentIndex === null) {
+    selected = media[0];
+    selectedIndex = 0;
+  } else if (legacyFallback && attachmentIndex === 0) {
+    selected = media[0];
+    selectedIndex = 0;
+  } else {
+    const matches = media.map((item, index) => {
+      try {
+        const parsed = parseTweetUrl(item.expanded_url);
+        return parsed.statusId === id && parsed.attachmentIndex === attachmentIndex ? { item, index } : null;
+      } catch {
+        return null;
+      }
+    }).filter(Boolean);
+    if (matches.length !== 1) {
+      throw new TvdError(matches.length > 1 ? 'AMBIGUOUS_MEDIA' : 'NO_VIDEO', matches.length > 1
+        ? 'The selected attachment is ambiguous in the tweet metadata.'
+        : 'The selected video attachment does not exist or cannot be identified safely.');
+    }
+    selected = matches[0].item;
+    selectedIndex = matches[0].index;
+  }
+  const variants = Array.isArray(selected.video_info?.variants) ? selected.video_info.variants : [];
+  const hlsUrls = [...new Set(variants
+    .filter((variant) => /mpegurl/i.test(variant.content_type || '') || /\.m3u8(?:\?|$)/i.test(variant.url || ''))
+    .map((variant) => variant.url)
+    .filter(Boolean))];
+  if (hlsUrls.length === 0) throw new TvdError('UNSUPPORTED_HLS', 'The selected video has no HLS master playlist.');
+  if (hlsUrls.length > 1) throw new TvdError('AMBIGUOUS_MEDIA', 'The selected attachment exposes more than one HLS master.');
+  const masterUrl = validateMasterUrl(hlsUrls[0]);
+  return {
+    masterUrl,
+    title: String(data.text || ''),
+    attachmentCount: media.length,
+    attachmentIndex: attachmentIndex ?? selectedIndex,
+  };
 }

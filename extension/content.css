@@ -27,6 +27,15 @@
   background: rgba(29, 155, 240, .1);
 }
 
+.tvd-btn:focus-visible {
+  outline: 2px solid rgb(29, 155, 240);
+  outline-offset: 2px;
+}
+
+.tvd-btn[aria-disabled="true"] { cursor: not-allowed; }
+.tvd-btn.tvd-loading[aria-disabled="true"] { cursor: progress; }
+.tvd-btn.tvd-unsupported { opacity: .55; }
+
 /* Focused/main tweet: larger hit area to match its bigger native action icons (glyph size is set
    inline in content.js via GLYPH_MAIN). Timeline/reply buttons keep the 34px above. */
 .tvd-btn.tvd-btn-main {
@@ -44,6 +53,12 @@
 
 @keyframes tvd-pulse {
   50% { opacity: .35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tvd-btn,
+  #tvd-toast { transition: none; }
+  .tvd-btn.tvd-loading { animation: none; opacity: .65; }
 }
 
 /* On-page toast so download progress/errors are visible without opening the console. */
