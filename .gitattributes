@@ -1,0 +1,2 @@
+# Preserve the exact upstream mp4box browser artifact, including its mixed EOL block.
+extension/vendor/mp4box.all.js -diff

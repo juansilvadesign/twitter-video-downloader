@@ -3,4 +3,6 @@ out/
 node_modules/
 *.mp4
 *.m4s
+!tests/fixtures/media/**/*.mp4
+!tests/fixtures/media/**/*.m4s
 .tmp-*

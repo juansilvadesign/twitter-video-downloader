@@ -1,0 +1,20 @@
+{
+  "name": "twitter-video-downloader",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Offline-tested core and MV3 extension for one explicitly selected Twitter/X video.",
+  "scripts": {
+    "test": "node --test",
+    "test:syntax": "node scripts/check-syntax.mjs",
+    "test:decode": "node scripts/verify-media-fixtures.mjs",
+    "fixtures:generate": "bash scripts/generate-media-fixtures.sh",
+    "check": "npm run test:syntax && npm test && npm run test:decode"
+  },
+  "dependencies": {
+    "mp4box": "0.5.4"
+  },
+  "devDependencies": {
+    "linkedom": "0.18.13"
+  }
+}
