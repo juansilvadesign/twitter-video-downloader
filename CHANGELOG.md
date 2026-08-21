@@ -38,6 +38,13 @@ Release remains pending the authorized Chrome/Edge/X/Discord matrix. Version
   donate ownership.
 - mp4box's browser artifact is an exact copy of locked `mp4box@0.5.4`.
 
+### Fixed
+
+- The syntax gate ignored `node_modules`/`vendor` only at the project root, so it
+  walked `extension/vendor` and would have walked `spike/node_modules` after the
+  documented spike install. Third-party trees are now ignored at any depth and the
+  reported first-party count is 41, not 42.
+
 ### Known release blockers
 
 - Authorized live `amplify_video`, `ext_tw_video`, multi-post, reply/thread,

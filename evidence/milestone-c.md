@@ -69,12 +69,13 @@ From the project root:
 ```bash
 npm ci
 npm test             # 14 test files / 77 declared cases, deterministic and offline
+npm run test:syntax  # 41 first-party files; vendored and installed trees excluded
 npm run test:decode  # pinned A/V + video-only hashes, ffprobe, full decodes
 npm run check        # syntax + all offline tests + decode lane
 ```
 
-Latest result on the baseline above: all syntax checks, all 77 declared cases, the
-pinned remux hashes, ffprobe track checks, and both full decodes passed.
+Latest result on the baseline above: all 41 syntax checks, all 77 declared cases,
+the pinned remux hashes, ffprobe track checks, and both full decodes passed.
 
 The explicit live spike remains opt-in and is never a CI dependency:
 
