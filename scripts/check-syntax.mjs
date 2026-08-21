@@ -4,7 +4,10 @@ import { extname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const ignored = new Set(['node_modules', '.git', 'vendor', 'tests/fixtures']);
+// Third-party and generated trees are ignored wherever they nest (`extension/vendor`,
+// `spike/node_modules`); only `tests/fixtures` is anchored to the project root.
+const ignoredNames = new Set(['node_modules', '.git', 'vendor']);
+const ignoredPaths = new Set(['tests/fixtures']);
 
 async function collect(directory) {
   const files = [];
@@ -12,7 +15,8 @@ async function collect(directory) {
     const path = join(directory, entry.name);
     const rel = relative(root, path);
     if (entry.isDirectory()) {
-      if (![...ignored].some((prefix) => rel === prefix || rel.startsWith(`${prefix}/`))) files.push(...await collect(path));
+      if (ignoredNames.has(entry.name)) continue;
+      if (![...ignoredPaths].some((prefix) => rel === prefix || rel.startsWith(`${prefix}/`))) files.push(...await collect(path));
     } else if (['.js', '.mjs'].includes(extname(entry.name))) {
       files.push(path);
     }
