@@ -6,3 +6,4 @@ node_modules/
 !tests/fixtures/media/**/*.mp4
 !tests/fixtures/media/**/*.m4s
 .tmp-*
+dist/

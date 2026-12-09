@@ -9,7 +9,10 @@
     "test:syntax": "node scripts/check-syntax.mjs",
     "test:decode": "node scripts/verify-media-fixtures.mjs",
     "fixtures:generate": "bash scripts/generate-media-fixtures.sh",
-    "check": "npm run test:syntax && npm test && npm run test:decode"
+    "check": "npm run test:syntax && npm test && npm run test:decode",
+    "build:firefox": "node scripts/build-firefox.mjs",
+    "lint:firefox": "node scripts/build-firefox.mjs && npx --yes web-ext lint -s dist/firefox",
+    "package:firefox": "node scripts/build-firefox.mjs && npx --yes web-ext build -s dist/firefox -a dist --overwrite-dest"
   },
   "dependencies": {
     "mp4box": "0.5.4"

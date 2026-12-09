@@ -84,6 +84,27 @@ To update an unpacked checkout, pull the reviewed change, run `npm ci` and
 roll back, check out the last known-good commit, repeat those steps, and do not
 reuse evidence from a different commit/version.
 
+## Firefox
+
+A Firefox build is generated from the same `extension/` folder; only the manifest (event-page
+background, `browser_specific_settings.gecko`, Chrome-only permissions removed) differs.
+
+```bash
+node scripts/build-firefox.mjs                                  # → dist/firefox/
+npx web-ext lint  -s dist/firefox                               # AMO validator, locally
+npx web-ext run   -s dist/firefox                               # try it in a throwaway profile
+npx web-ext build -s dist/firefox -a dist --overwrite-dest      # zip to upload to AMO
+```
+
+Or load it by hand: `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on…** →
+`dist/firefox/manifest.json`. Requires Firefox 140+. Publishing on
+[addons.mozilla.org](https://addons.mozilla.org/developers/) is free (a Mozilla account + review).
+
+Firefox differences: Firefox has no `chrome.offscreen`; the build swaps `extension/offscreen-host.js` for
+`offscreen-host.firefox.js`, which hosts `offscreen.html` as a hidden iframe of the event page, so the
+pipeline is unchanged.
+For AMO review, `vendor/mp4box.all.js` is the unmodified mp4box.js 0.5.4 release.
+
 ## Architecture
 
 ```text
