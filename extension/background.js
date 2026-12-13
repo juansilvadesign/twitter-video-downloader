@@ -7,29 +7,17 @@ import {
 } from './lib/background-core.js';
 import { DEFAULT_CAP_MIB, validateCapMiB } from './lib/contract.js';
 import { TvdError, publicError } from './lib/errors.js';
+import { createOffscreenDocument, hasOffscreenDocument } from './offscreen-host.js';
 
 const OFFSCREEN_URL = 'offscreen.html';
 const pending = createPendingRegistry();
 const jobGate = createExclusiveRunner();
 let creatingOffscreen = null;
 
-async function hasOffscreen() {
-  if (chrome.offscreen?.hasDocument) return chrome.offscreen.hasDocument();
-  if (chrome.runtime.getContexts) {
-    const contexts = await chrome.runtime.getContexts({
-      contextTypes: ['OFFSCREEN_DOCUMENT'],
-      documentUrls: [chrome.runtime.getURL(OFFSCREEN_URL)],
-    });
-    return contexts.length > 0;
-  }
-  const controlled = (await globalThis.clients?.matchAll?.()) || [];
-  return controlled.some((client) => client.url === chrome.runtime.getURL(OFFSCREEN_URL));
-}
-
 async function ensureOffscreen() {
-  if (await hasOffscreen()) return;
+  if (await hasOffscreenDocument(OFFSCREEN_URL)) return;
   if (!creatingOffscreen) {
-    creatingOffscreen = chrome.offscreen.createDocument({
+    creatingOffscreen = createOffscreenDocument({
       url: OFFSCREEN_URL,
       reasons: ['BLOBS'],
       justification: 'Remux one user-selected HLS video and optional audio into a local MP4 blob.',
